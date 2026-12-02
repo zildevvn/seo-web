@@ -1,0 +1,123 @@
+/* SEO Web Admin Styles */
+
+.seo-web-settings {
+	max-width: 960px;
+}
+
+.seo-web-tabs {
+	margin-top: 16px;
+}
+
+.seo-web-tab-panel {
+	margin-top: 16px;
+}
+
+.seo-web-card {
+	background: #ffffff;
+	border: 1px solid #c3c4c7;
+	border-radius: 4px;
+	padding: 20px 24px;
+	box-shadow: 0 1px 1px rgba(0, 0, 0, 0.04);
+}
+
+.seo-web-status-bar {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin-bottom: 16px;
+}
+
+.seo-web-badge {
+	display: inline-block;
+	padding: 3px 10px;
+	border-radius: 999px;
+	font-size: 12px;
+	font-weight: 600;
+	line-height: 1.4;
+}
+
+.seo-web-badge--active {
+	background-color: #edfaef;
+	color: #006b2b;
+	border: 1px solid #8ce09b;
+}
+
+.seo-web-badge--paused {
+	background-color: #fcf0f1;
+	color: #8a2424;
+	border: 1px solid #f0b3b7;
+}
+
+.seo-web-cred-summary {
+	background: #f6f7f7;
+	border: 1px solid #dcdcde;
+	border-radius: 4px;
+	padding: 12px 16px;
+	margin-bottom: 20px;
+}
+
+.seo-web-cred-summary p {
+	margin: 4px 0;
+}
+
+.seo-web-upload-box label {
+	display: block;
+	font-weight: 600;
+	margin-bottom: 8px;
+}
+
+.seo-web-actions {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	margin-top: 12px;
+}
+
+.seo-web-test-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+	gap: 16px;
+	margin-top: 16px;
+}
+
+.seo-web-test-box {
+	background: #f6f7f7;
+	border: 1px solid #dcdcde;
+	border-radius: 4px;
+	padding: 16px;
+}
+
+.seo-web-test-box h3 {
+	margin-top: 0;
+}
+
+.seo-web-notice {
+	margin-top: 14px;
+	padding: 10px 14px;
+	border-radius: 4px;
+	border-left: 4px solid #72aee6;
+	background: #f0f6fc;
+}
+
+.seo-web-notice--success {
+	border-left-color: #00a32a;
+	background: #edfaef;
+}
+
+.seo-web-notice--error {
+	border-left-color: #d63638;
+	background: #fcf0f1;
+}
+
+/* Meta Box Styling */
+.seo-web-metabox {
+	display: grid;
+	gap: 16px;
+	padding: 6px 0;
+}
+
+.seo-web-field-row label {
+	display: block;
+	font-weight: 600;
+	margin-bottom: 6px;
+}
