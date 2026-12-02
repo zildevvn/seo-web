@@ -66,11 +66,11 @@ class SEO_Web_Google_API {
 	public function save_credentials_from_json( $raw_json ) {
 		$decoded = json_decode( $raw_json, true );
 		if ( JSON_ERROR_NONE !== json_last_error() || ! is_array( $decoded ) ) {
-			return new WP_Error( 'invalid_json', __( 'Invalid JSON format.', 'seo-web' ) );
+			return new WP_Error( 'invalid_json', __( 'Định dạng tệp JSON không hợp lệ.', 'seo-web' ) );
 		}
 
 		if ( empty( $decoded['type'] ) || 'service_account' !== $decoded['type'] ) {
-			return new WP_Error( 'invalid_type', __( 'JSON must be a Google Cloud Service Account key.', 'seo-web' ) );
+			return new WP_Error( 'invalid_type', __( 'Tệp JSON phải là khóa Google Cloud Service Account.', 'seo-web' ) );
 		}
 
 		$client_email = isset( $decoded['client_email'] ) ? sanitize_email( $decoded['client_email'] ) : '';
@@ -79,11 +79,11 @@ class SEO_Web_Google_API {
 		$token_uri    = isset( $decoded['token_uri'] ) ? esc_url_raw( $decoded['token_uri'] ) : 'https://oauth2.googleapis.com/token';
 
 		if ( empty( $client_email ) || ! is_email( $client_email ) || empty( $private_key ) ) {
-			return new WP_Error( 'missing_fields', __( 'Service account JSON is missing client_email or private_key.', 'seo-web' ) );
+			return new WP_Error( 'missing_fields', __( 'Tệp JSON Service Account bị thiếu trường client_email hoặc private_key.', 'seo-web' ) );
 		}
 
 		if ( ! function_exists( 'openssl_pkey_get_private' ) || false === openssl_pkey_get_private( $private_key ) ) {
-			return new WP_Error( 'invalid_key', __( 'Unable to parse RSA private key with OpenSSL.', 'seo-web' ) );
+			return new WP_Error( 'invalid_key', __( 'Không thể đọc khóa riêng tư RSA bằng OpenSSL.', 'seo-web' ) );
 		}
 
 		$payload = array(
@@ -142,7 +142,7 @@ class SEO_Web_Google_API {
 	 */
 	public function get_access_token( $scope ) {
 		if ( ! $this->has_credentials() ) {
-			return new WP_Error( 'no_credentials', __( 'Google Service Account credentials are not configured.', 'seo-web' ) );
+			return new WP_Error( 'no_credentials', __( 'Chưa cấu hình thông tin Google Service Account.', 'seo-web' ) );
 		}
 
 		$cache_key    = 'seo_web_token_' . md5( $scope );
@@ -152,7 +152,7 @@ class SEO_Web_Google_API {
 		}
 
 		if ( ! function_exists( 'openssl_sign' ) ) {
-			return new WP_Error( 'missing_openssl', __( 'PHP OpenSSL extension is required for Google Service Account authentication.', 'seo-web' ) );
+			return new WP_Error( 'missing_openssl', __( 'Máy chủ cần bật PHP OpenSSL extension để xác thực Google Service Account.', 'seo-web' ) );
 		}
 
 		$creds     = $this->get_credentials();
@@ -177,7 +177,7 @@ class SEO_Web_Google_API {
 
 		$signed = openssl_sign( $signing_input, $signature, $creds['private_key'], OPENSSL_ALGO_SHA256 );
 		if ( ! $signed ) {
-			return new WP_Error( 'sign_failed', __( 'Failed to sign OAuth2 JWT assertion.', 'seo-web' ) );
+			return new WP_Error( 'sign_failed', __( 'Không thể ký chữ ký số JWT OAuth2.', 'seo-web' ) );
 		}
 
 		$jwt = $signing_input . '.' . $this->base64url_encode( $signature );
@@ -203,7 +203,7 @@ class SEO_Web_Google_API {
 		if ( 200 !== $code || empty( $body['access_token'] ) ) {
 			$err_msg = ! empty( $body['error_description'] )
 				? $body['error_description']
-				: ( ! empty( $body['error'] ) ? $body['error'] : __( 'OAuth2 token request failed.', 'seo-web' ) );
+				: ( ! empty( $body['error'] ) ? $body['error'] : __( 'Yêu cầu lấy OAuth2 token thất bại.', 'seo-web' ) );
 			return new WP_Error( 'oauth_error', sanitize_text_field( $err_msg ) );
 		}
 
@@ -245,7 +245,7 @@ class SEO_Web_Google_API {
 		if ( 200 !== $code ) {
 			$message = ! empty( $body['error']['message'] )
 				? $body['error']['message']
-				: sprintf( __( 'GSC API returned HTTP %d.', 'seo-web' ), $code );
+				: sprintf( __( 'GSC API trả về mã lỗi HTTP %d.', 'seo-web' ), $code );
 			return new WP_Error( 'gsc_api_error', sanitize_text_field( $message ) );
 		}
 
@@ -254,8 +254,8 @@ class SEO_Web_Google_API {
 			'message'    => sprintf(
 				/* translators: %d: number of verified GSC properties */
 				_n(
-					'Connected to Google Search Console (%d property accessible).',
-					'Connected to Google Search Console (%d properties accessible).',
+					'Kết nối Google Search Console thành công (truy cập được %d property).',
+					'Kết nối Google Search Console thành công (truy cập được %d properties).',
 					count( $sites ),
 					'seo-web'
 				),
@@ -326,15 +326,121 @@ class SEO_Web_Google_API {
 		if ( 200 !== $code ) {
 			$message = ! empty( $body['error']['message'] )
 				? $body['error']['message']
-				: sprintf( __( 'GA4 API returned HTTP %d.', 'seo-web' ), $code );
+				: sprintf( __( 'GA4 API trả về mã lỗi HTTP %d.', 'seo-web' ), $code );
 			return new WP_Error( 'ga4_api_error', sanitize_text_field( $message ) );
 		}
 
 		return array(
 			'message' => ! empty( $property_id )
-				? sprintf( __( 'Connected to GA4 Property %s successfully.', 'seo-web' ), $property_id )
-				: __( 'Connected to Google Analytics 4 Admin API successfully.', 'seo-web' ),
+				? sprintf( __( 'Kết nối thành công tới GA4 Property %s.', 'seo-web' ), $property_id )
+				: __( 'Kết nối thành công tới Google Analytics 4 Admin API.', 'seo-web' ),
 		);
+	}
+
+	/**
+	 * Query Google Search Console Search Analytics API.
+	 *
+	 * @param string $site_url GSC property URI (e.g. sc-domain:example.com or https://example.com/).
+	 * @param array  $args     Search Analytics request body.
+	 * @return array|WP_Error Decoded response array or WP_Error.
+	 */
+	public function query_gsc_search_analytics( $site_url, $args ) {
+		$site_url = trim( (string) $site_url );
+		if ( '' === $site_url ) {
+			return new WP_Error( 'missing_gsc_property', __( 'Website này chưa được cấu hình Google Search Console Property.', 'seo-web' ) );
+		}
+
+		$token = $this->get_access_token( self::SCOPE_GSC );
+		if ( is_wp_error( $token ) ) {
+			return $token;
+		}
+
+		$endpoint = sprintf(
+			'https://www.googleapis.com/webmasters/v3/sites/%s/searchAnalytics/query',
+			rawurlencode( $site_url )
+		);
+
+		$response = wp_remote_post(
+			$endpoint,
+			array(
+				'timeout' => 20,
+				'headers' => array(
+					'Authorization' => 'Bearer ' . $token,
+					'Content-Type'  => 'application/json',
+					'Accept'        => 'application/json',
+				),
+				'body'    => wp_json_encode( $args ),
+			)
+		);
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$code = wp_remote_retrieve_response_code( $response );
+		$body = json_decode( wp_remote_retrieve_body( $response ), true );
+
+		if ( 200 !== $code ) {
+			$message = ! empty( $body['error']['message'] )
+				? $body['error']['message']
+				: sprintf( __( 'GSC Search Analytics API trả về mã lỗi HTTP %d.', 'seo-web' ), $code );
+			return new WP_Error( 'gsc_query_error', sanitize_text_field( $message ), array( 'status' => $code ) );
+		}
+
+		return is_array( $body ) ? $body : array();
+	}
+
+	/**
+	 * Query Google Analytics Data API v1beta (runReport).
+	 *
+	 * @param string $property_id Numeric GA4 property ID.
+	 * @param array  $body        runReport request payload.
+	 * @return array|WP_Error Decoded response array or WP_Error.
+	 */
+	public function query_ga4_run_report( $property_id, $body ) {
+		$property_id = preg_replace( '/\D/', '', (string) $property_id );
+		if ( '' === $property_id ) {
+			return new WP_Error( 'missing_ga4_property', __( 'Website này chưa được cấu hình GA4 Property ID.', 'seo-web' ) );
+		}
+
+		$token = $this->get_access_token( self::SCOPE_GA4 );
+		if ( is_wp_error( $token ) ) {
+			return $token;
+		}
+
+		$endpoint = sprintf(
+			'https://analyticsdata.googleapis.com/v1beta/properties/%s:runReport',
+			$property_id
+		);
+
+		$response = wp_remote_post(
+			$endpoint,
+			array(
+				'timeout' => 20,
+				'headers' => array(
+					'Authorization' => 'Bearer ' . $token,
+					'Content-Type'  => 'application/json',
+					'Accept'        => 'application/json',
+				),
+				'body'    => wp_json_encode( $body ),
+			)
+		);
+
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+
+		$code = wp_remote_retrieve_response_code( $response );
+		$data = json_decode( wp_remote_retrieve_body( $response ), true );
+
+		if ( 200 !== $code ) {
+			$message = ! empty( $data['error']['message'] )
+				? $data['error']['message']
+				: sprintf( __( 'GA4 Data API trả về mã lỗi HTTP %d.', 'seo-web' ), $code );
+			return new WP_Error( 'ga4_query_error', sanitize_text_field( $message ), array( 'status' => $code ) );
+		}
+
+		return is_array( $data ) ? $data : array();
 	}
 
 	/**
@@ -347,7 +453,7 @@ class SEO_Web_Google_API {
 
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_send_json_error(
-				array( 'message' => __( 'Insufficient permissions.', 'seo-web' ) ),
+				array( 'message' => __( 'Bạn không có đủ quyền thực hiện thao tác này.', 'seo-web' ) ),
 				403
 			);
 		}
@@ -370,7 +476,7 @@ class SEO_Web_Google_API {
 		}
 
 		if ( '' === trim( $raw_json ) ) {
-			wp_send_json_error( array( 'message' => __( 'No JSON key data provided.', 'seo-web' ) ) );
+			wp_send_json_error( array( 'message' => __( 'Chưa có dữ liệu khóa JSON được cung cấp.', 'seo-web' ) ) );
 		}
 
 		$result = $this->save_credentials_from_json( $raw_json );
@@ -380,7 +486,7 @@ class SEO_Web_Google_API {
 
 		wp_send_json_success(
 			array(
-				'message'     => __( 'Google Service Account credentials saved.', 'seo-web' ),
+				'message'     => __( 'Đã lưu thông tin Google Service Account thành công.', 'seo-web' ),
 				'credentials' => $result,
 			)
 		);
@@ -396,7 +502,7 @@ class SEO_Web_Google_API {
 		$this->clear_credentials();
 
 		wp_send_json_success(
-			array( 'message' => __( 'Credentials removed.', 'seo-web' ) )
+			array( 'message' => __( 'Đã xóa thông tin xác thực.', 'seo-web' ) )
 		);
 	}
 

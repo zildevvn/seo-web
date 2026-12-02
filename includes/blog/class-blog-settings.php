@@ -1,0 +1,543 @@
+<?php
+/**
+ * Blog Settings (Per-website publishing mode, auto-resolved URL, encrypted secrets, AI & WP-Cron schedule).
+ *
+ * @package SEO_Web
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+/**
+ * Manages per-web_id Blog publishing configuration without exposing raw secrets to the browser.
+ */
+class SEO_Web_Blog_Settings {
+
+	/**
+	 * Option prefix per website.
+	 *
+	 * @var string
+	 */
+	const OPTION_PREFIX = 'seo_web_blog_settings_';
+
+	/**
+	 * Default target audience.
+	 *
+	 * @var string
+	 */
+	const DEFAULT_TARGET_AUDIENCE = 'Khách quốc tế chuẩn bị đến Việt Nam du lịch';
+
+	/**
+	 * Masked placeholder shown when a password is already saved in DB.
+	 *
+	 * @var string
+	 */
+	const PASSWORD_MASK = '************';
+
+	/**
+	 * Allowed publish modes.
+	 *
+	 * @var string[]
+	 */
+	const ALLOWED_MODES = array( 'local', 'rest_api' );
+
+	/**
+	 * Allowed post statuses after creation.
+	 *
+	 * @var string[]
+	 */
+	const ALLOWED_PUBLISH_STATUSES = array( 'draft', 'pending', 'publish' );
+
+	/**
+	 * Allowed AI providers.
+	 *
+	 * @var string[]
+	 */
+	const ALLOWED_AI_PROVIDERS = array( 'fallback_seo_draft', 'openai', 'gemini' );
+
+	/**
+	 * Allowed WP-Cron frequencies.
+	 *
+	 * @var string[]
+	 */
+	const ALLOWED_FREQUENCIES = array( 'hourly', 'twicedaily', 'daily' );
+
+	/**
+	 * Constructor.
+	 */
+	public function __construct() {
+		add_action( 'wp_ajax_seo_web_blog_save_settings', array( $this, 'ajax_save_settings' ) );
+		add_action( 'wp_ajax_seo_web_blog_test_connection', array( $this, 'ajax_test_connection' ) );
+	}
+
+	/**
+	 * Single source of truth for default SEO & Editorial Rules.
+	 *
+	 * @return string
+	 */
+	public static function get_default_editorial_rules() {
+		return implode(
+			"\n",
+			array(
+				'- Đóng vai người viết nội dung và biên tập viên giàu kinh nghiệm.',
+				'- Giọng văn tự nhiên, gần gũi, chân thật như đang trò chuyện với người đọc.',
+				'- Tránh sáo rỗng, cấu trúc lặp lại, lối viết máy móc; thay đổi độ dài câu, chuyển ý mượt mà, thêm ví dụ thực tế và cảm xúc phù hợp.',
+				'- Tối ưu SEO, GEO, E-E-A-T và khả năng được trích dẫn trong Google AI Overview.',
+				'- Hiểu tâm lý khách quốc tế chuẩn bị du lịch Việt Nam.',
+				'- Nội dung độc quyền, có giá trị thực tế, không sao chép, không spam.',
+				'- Không đưa tên website bên ngoài vào nội dung bài.',
+				'- Tối ưu Focus Keyword và từ khóa liên quan tự nhiên.',
+				'- Meta title và Meta description hấp dẫn, phù hợp search intent.',
+				'- SEO title tối đa 60 ký tự và ưu tiên độ rộng hiển thị không quá 580px.',
+				'- Meta description ưu tiên độ rộng không quá 920px.',
+				'- Focus Keyword xuất hiện tự nhiên ở phần đầu nội dung và xuyên suốt bài.',
+				'- Mật độ từ khóa hợp lý, không nhồi nhét.',
+				'- Có internal links phù hợp khi tồn tại URL liên quan đã xác minh.',
+				'- Có outbound link tới nguồn tham khảo đáng tin cậy khi thực sự cần thiết; không ép chèn link không liên quan và không đặt tất cả outbound links ở trạng thái nofollow.',
+				'- Không bịa nguồn, số liệu, trải nghiệm hoặc thông tin du lịch.',
+				'- Các section sau Quick Facts phải có heading đánh số 1., 2., 3....',
+			)
+		);
+	}
+
+	/**
+	 * Resolve normalized target Site URL and WordPress Admin URL from CPT web_id.
+	 * Never uses home_url() of the host site or untrusted frontend URLs.
+	 *
+	 * @param int $web_id Website post ID.
+	 * @return array|WP_Error { site_url: string, admin_url: string }
+	 */
+	public function get_target_site_info( $web_id ) {
+		$web_id = intval( $web_id );
+		if ( $web_id <= 0 ) {
+			return new WP_Error( 'invalid_web_id', __( 'Website được chọn không hợp lệ.', 'seo-web' ) );
+		}
+
+		if ( function_exists( 'get_post_type' ) ) {
+			$post_type = get_post_type( $web_id );
+			if ( false === $post_type || SEO_Web_CPT_Web::POST_TYPE !== $post_type ) {
+				return new WP_Error( 'website_not_found', __( 'Không tìm thấy bản ghi Website tương ứng.', 'seo-web' ) );
+			}
+		}
+
+		$raw_url = (string) get_post_meta( $web_id, '_seo_web_url', true );
+		$raw_url = trim( $raw_url );
+		if ( '' === $raw_url ) {
+			return new WP_Error( 'missing_site_url', __( 'Website này chưa được cấu hình URL Website trong mục Quản lý Website.', 'seo-web' ) );
+		}
+
+		$sanitized = untrailingslashit( esc_url_raw( $raw_url ) );
+		$parsed    = function_exists( 'wp_parse_url' ) ? wp_parse_url( $sanitized ) : parse_url( $sanitized );
+		if ( ! is_array( $parsed ) || empty( $parsed['scheme'] ) || empty( $parsed['host'] ) || ! in_array( strtolower( $parsed['scheme'] ), array( 'http', 'https' ), true ) ) {
+			return new WP_Error( 'invalid_site_url', __( 'URL Website đích không hợp lệ (cần có http:// hoặc https:// và tên miền).', 'seo-web' ) );
+		}
+
+		$port      = ! empty( $parsed['port'] ) ? ':' . intval( $parsed['port'] ) : '';
+		$path      = ! empty( $parsed['path'] ) ? untrailingslashit( $parsed['path'] ) : '';
+		$site_url  = strtolower( $parsed['scheme'] ) . '://' . $parsed['host'] . $port . $path;
+		$admin_url = $site_url . '/wp-admin';
+
+		return array(
+			'site_url'  => $site_url,
+			'admin_url' => $admin_url,
+		);
+	}
+
+	/**
+	 * Default settings for a website.
+	 *
+	 * @return array
+	 */
+	public function get_defaults() {
+		return array(
+			'publish_mode'            => 'local',
+			'remote_username'         => '',
+			'remote_app_password_enc' => '',
+			'publish_status'          => 'draft',
+			'language'                => 'English',
+			'target_audience'         => self::DEFAULT_TARGET_AUDIENCE,
+			'seo_rules'               => self::get_default_editorial_rules(),
+			'ai_provider'             => 'fallback_seo_draft',
+			'ai_model'                => 'gpt-4o-mini',
+			'ai_api_key_enc'          => '',
+			'autoblog_enabled'        => 0,
+			'autoblog_frequency'      => 'daily',
+			'autoblog_max_per_run'    => 1,
+			'updated_at'              => '',
+		);
+	}
+
+	/**
+	 * Retrieve raw saved settings for internal server use (backward-compatible with legacy options).
+	 *
+	 * @param int $web_id Website post ID.
+	 * @return array
+	 */
+	public function get_settings( $web_id ) {
+		$web_id = intval( $web_id );
+		$saved  = $web_id > 0 ? get_option( self::OPTION_PREFIX . $web_id, array() ) : array();
+		$arr    = wp_parse_args( is_array( $saved ) ? $saved : array(), $this->get_defaults() );
+
+		// Backward compatibility for earlier 'future_prep' value.
+		if ( ! in_array( $arr['publish_status'] ?? '', self::ALLOWED_PUBLISH_STATUSES, true ) ) {
+			$arr['publish_status'] = 'draft';
+		}
+
+		// Fixed English language, target audience, and editorial rules.
+		$arr['language']        = 'English';
+		$arr['target_audience'] = self::DEFAULT_TARGET_AUDIENCE;
+		$arr['seo_rules']       = self::get_default_editorial_rules();
+
+		$site_info = $this->get_target_site_info( $web_id );
+		if ( is_wp_error( $site_info ) ) {
+			$arr['target_site_url']   = '';
+			$arr['target_admin_url']  = '';
+			$arr['target_site_error'] = $site_info->get_error_message();
+		} else {
+			$arr['target_site_url']   = $site_info['site_url'];
+			$arr['target_admin_url']  = $site_info['admin_url'];
+			$arr['target_site_error'] = '';
+		}
+
+		return $arr;
+	}
+
+	/**
+	 * Retrieve browser-safe settings (never returns raw encrypted secrets).
+	 *
+	 * @param int $web_id Website post ID.
+	 * @return array
+	 */
+	public function get_safe_settings( $web_id ) {
+		$s                            = $this->get_settings( $web_id );
+		$s['has_remote_app_password'] = ! empty( $s['remote_app_password_enc'] );
+		$s['has_ai_api_key']          = ! empty( $s['ai_api_key_enc'] );
+		unset( $s['remote_app_password_enc'], $s['ai_api_key_enc'] );
+		return $s;
+	}
+
+	/**
+	 * Retrieve decrypted secrets strictly for server-side API calls.
+	 *
+	 * @param int $web_id Website post ID.
+	 * @return array
+	 */
+	public function get_decrypted_secrets( $web_id ) {
+		$s = $this->get_settings( $web_id );
+		return array(
+			'remote_app_password' => $this->decrypt_secret( (string) ( $s['remote_app_password_enc'] ?? '' ) ),
+			'ai_api_key'          => $this->decrypt_secret( (string) ( $s['ai_api_key_enc'] ?? '' ) ),
+		);
+	}
+
+	/**
+	 * Sanitize, encrypt sensitive fields, and save settings for a specific web_id.
+	 * Preserves untouched legacy keys in DB without letting them affect active prompts/UI.
+	 *
+	 * @param int   $web_id Website post ID.
+	 * @param array $raw    Raw input array.
+	 * @return array Safe settings.
+	 */
+	public function save_settings( $web_id, array $raw ) {
+		$web_id   = intval( $web_id );
+		$saved    = get_option( self::OPTION_PREFIX . $web_id, array() );
+		$saved    = is_array( $saved ) ? $saved : array();
+		$existing = $this->get_settings( $web_id );
+		$defaults = $this->get_defaults();
+
+		$mode = isset( $raw['publish_mode'] ) ? sanitize_key( $raw['publish_mode'] ) : ( $existing['publish_mode'] ?? 'local' );
+		if ( ! in_array( $mode, self::ALLOWED_MODES, true ) ) {
+			$mode = 'local';
+		}
+
+		$pub_status = isset( $raw['publish_status'] ) ? sanitize_key( $raw['publish_status'] ) : ( $existing['publish_status'] ?? 'draft' );
+		if ( ! in_array( $pub_status, self::ALLOWED_PUBLISH_STATUSES, true ) ) {
+			$pub_status = 'draft';
+		}
+
+		$ai_provider = isset( $raw['ai_provider'] ) ? sanitize_key( $raw['ai_provider'] ) : ( $existing['ai_provider'] ?? 'fallback_seo_draft' );
+		if ( ! in_array( $ai_provider, self::ALLOWED_AI_PROVIDERS, true ) ) {
+			$ai_provider = 'fallback_seo_draft';
+		}
+
+		$freq = isset( $raw['autoblog_frequency'] ) ? sanitize_key( $raw['autoblog_frequency'] ) : ( $existing['autoblog_frequency'] ?? 'daily' );
+		if ( ! in_array( $freq, self::ALLOWED_FREQUENCIES, true ) ) {
+			$freq = 'daily';
+		}
+
+		$new_app_pw = isset( $raw['remote_app_password'] ) ? trim( (string) $raw['remote_app_password'] ) : '';
+		$is_pw_mask = ( '' === $new_app_pw || 1 === preg_match( '/^\*+$/', $new_app_pw ) );
+		$app_pw_enc = ! empty( $raw['clear_remote_app_password'] )
+			? ''
+			: ( ! $is_pw_mask ? $this->encrypt_secret( $new_app_pw ) : (string) ( $existing['remote_app_password_enc'] ?? '' ) );
+
+		$new_ai_key  = isset( $raw['ai_api_key'] ) ? trim( (string) $raw['ai_api_key'] ) : '';
+		$is_key_mask = ( '' === $new_ai_key || 1 === preg_match( '/^\*+$/', $new_ai_key ) );
+		$ai_key_enc  = ! empty( $raw['clear_ai_api_key'] )
+			? ''
+			: ( ! $is_key_mask ? $this->encrypt_secret( $new_ai_key ) : (string) ( $existing['ai_api_key_enc'] ?? '' ) );
+
+		$clean = array_merge(
+			$saved,
+			array(
+				'publish_mode'            => $mode,
+				'remote_username'         => isset( $raw['remote_username'] ) ? sanitize_text_field( $raw['remote_username'] ) : ( $existing['remote_username'] ?? '' ),
+				'remote_app_password_enc' => $app_pw_enc,
+				'publish_status'          => $pub_status,
+				'language'                => 'English',
+				'target_audience'         => self::DEFAULT_TARGET_AUDIENCE,
+				'seo_rules'               => self::get_default_editorial_rules(),
+				'ai_provider'             => $ai_provider,
+				'ai_model'                => isset( $raw['ai_model'] ) && '' !== trim( (string) $raw['ai_model'] ) ? sanitize_text_field( $raw['ai_model'] ) : $defaults['ai_model'],
+				'ai_api_key_enc'          => $ai_key_enc,
+				'autoblog_enabled'        => ! empty( $raw['autoblog_enabled'] ) ? 1 : 0,
+				'autoblog_frequency'      => $freq,
+				'autoblog_max_per_run'    => isset( $raw['autoblog_max_per_run'] ) ? max( 1, min( 5, intval( $raw['autoblog_max_per_run'] ) ) ) : 1,
+				'updated_at'              => current_time( 'mysql' ),
+			)
+		);
+
+		update_option( self::OPTION_PREFIX . $web_id, $clean, false );
+		return $this->get_safe_settings( $web_id );
+	}
+
+	/**
+	 * Encrypt a secret string before storing in DB.
+	 *
+	 * @param string $plain Plaintext secret.
+	 * @return string
+	 */
+	public function encrypt_secret( $plain ) {
+		$plain = (string) $plain;
+		if ( '' === $plain ) {
+			return '';
+		}
+		$key = hash( 'sha256', ( function_exists( 'wp_salt' ) ? wp_salt( 'auth' ) : 'seo-web-salt' ), true );
+		if ( function_exists( 'openssl_encrypt' ) ) {
+			$iv_len = openssl_cipher_iv_length( 'AES-256-CBC' );
+			$iv     = openssl_random_pseudo_bytes( $iv_len );
+			$enc    = openssl_encrypt( $plain, 'AES-256-CBC', $key, OPENSSL_RAW_DATA, $iv );
+			if ( false !== $enc ) {
+				return 'enc1:' . base64_encode( $iv . $enc );
+			}
+		}
+		return 'b64:' . base64_encode( $plain );
+	}
+
+	/**
+	 * Decrypt a stored secret string.
+	 *
+	 * @param string $stored Stored ciphertext.
+	 * @return string
+	 */
+	public function decrypt_secret( $stored ) {
+		$stored = (string) $stored;
+		if ( '' === $stored ) {
+			return '';
+		}
+		if ( 0 === strpos( $stored, 'enc1:' ) && function_exists( 'openssl_decrypt' ) ) {
+			$raw    = base64_decode( substr( $stored, 5 ), true );
+			$iv_len = openssl_cipher_iv_length( 'AES-256-CBC' );
+			if ( false !== $raw && strlen( $raw ) > $iv_len ) {
+				$iv  = substr( $raw, 0, $iv_len );
+				$enc = substr( $raw, $iv_len );
+				$key = hash( 'sha256', ( function_exists( 'wp_salt' ) ? wp_salt( 'auth' ) : 'seo-web-salt' ), true );
+				$dec = openssl_decrypt( $enc, 'AES-256-CBC', $key, OPENSSL_RAW_DATA, $iv );
+				return false !== $dec ? $dec : '';
+			}
+		}
+		if ( 0 === strpos( $stored, 'b64:' ) ) {
+			$dec = base64_decode( substr( $stored, 4 ), true );
+			return false !== $dec ? $dec : '';
+		}
+		return $stored;
+	}
+
+	/**
+	 * AJAX handler: save blog publishing settings for a website.
+	 *
+	 * @return void
+	 */
+	public function ajax_save_settings() {
+		check_ajax_referer( 'seo_web_admin_nonce', 'nonce' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Bạn không có đủ quyền thực hiện thao tác này.', 'seo-web' ) ), 403 );
+		}
+
+		$web_id = isset( $_POST['web_id'] ) ? intval( $_POST['web_id'] ) : 0;
+		if ( ! $web_id || SEO_Web_CPT_Web::POST_TYPE !== get_post_type( $web_id ) ) {
+			wp_send_json_error( array( 'message' => __( 'Website được chọn không hợp lệ.', 'seo-web' ) ) );
+		}
+
+		$saved = $this->save_settings( $web_id, wp_unslash( $_POST ) );
+		wp_send_json_success(
+			array(
+				'settings' => $saved,
+				'message'  => __( 'Đã lưu cấu hình xuất bản & Auto-Blog cho website này.', 'seo-web' ),
+			)
+		);
+	}
+
+	/**
+	 * Build credentials and target URL for connection testing (works even before Save).
+	 *
+	 * @param int   $web_id   Website post ID.
+	 * @param array $override Optional unsaved form inputs (only username/password/mode respected, never URL).
+	 * @return array|WP_Error
+	 */
+	public function resolve_connection_params( $web_id, array $override = array() ) {
+		$site_info = $this->get_target_site_info( $web_id );
+		if ( is_wp_error( $site_info ) ) {
+			return $site_info;
+		}
+
+		$settings = $this->get_settings( $web_id );
+		$secrets  = $this->get_decrypted_secrets( $web_id );
+		$mode     = ! empty( $override['publish_mode'] ) ? sanitize_key( $override['publish_mode'] ) : ( $settings['publish_mode'] ?? 'local' );
+		if ( ! in_array( $mode, self::ALLOWED_MODES, true ) ) {
+			$mode = 'local';
+		}
+
+		$username_in = isset( $override['remote_username'] ) ? trim( sanitize_text_field( $override['remote_username'] ) ) : '';
+		$username    = '' !== $username_in ? $username_in : trim( (string) ( $settings['remote_username'] ?? '' ) );
+
+		$app_pw_in = isset( $override['remote_app_password'] ) ? trim( (string) $override['remote_app_password'] ) : '';
+		$is_mask   = ( '' === $app_pw_in || 1 === preg_match( '/^\*+$/', $app_pw_in ) );
+		$app_pw    = ! $is_mask ? $app_pw_in : trim( (string) ( $secrets['remote_app_password'] ?? '' ) );
+
+		return array(
+			'mode'                => $mode,
+			'site_url'            => $site_info['site_url'],
+			'admin_url'           => $site_info['admin_url'],
+			'remote_username'     => $username,
+			'remote_app_password' => $app_pw,
+		);
+	}
+
+	/**
+	 * Build standardized HTTP headers for WordPress REST API Basic Authentication.
+	 *
+	 * @param string $username WordPress username or email.
+	 * @param string $app_pw   Application Password.
+	 * @param bool   $is_json  Whether request includes a JSON body.
+	 * @return array
+	 */
+	public function build_rest_auth_headers( $username, $app_pw, $is_json = false ) {
+		$clean_user = trim( (string) $username );
+		$clean_pass = preg_replace( '/\s+/', '', (string) $app_pw );
+
+		$headers = array(
+			'Authorization' => 'Basic ' . base64_encode( $clean_user . ':' . $clean_pass ),
+			'Accept'        => 'application/json',
+		);
+
+		if ( $is_json ) {
+			$headers['Content-Type'] = 'application/json; charset=utf-8';
+		}
+
+		return $headers;
+	}
+
+	/**
+	 * Format a clear REST API error message with HTTP code, WP error code, and troubleshooting hint.
+	 *
+	 * @param int        $code HTTP status code.
+	 * @param array|null $body Decoded JSON response body.
+	 * @return string
+	 */
+	public function format_rest_error( $code, $body ) {
+		$code     = (int) $code;
+		$err_code = is_array( $body ) && ! empty( $body['code'] ) ? sanitize_text_field( (string) $body['code'] ) : 'unknown_error';
+		$api_msg  = is_array( $body ) && ! empty( $body['message'] ) ? sanitize_text_field( wp_strip_all_tags( (string) $body['message'] ) ) : __( 'Không có thông báo chi tiết từ REST API.', 'seo-web' );
+
+		if ( 'rest_not_logged_in' === $err_code || 401 === $code ) {
+			$hint = __( 'Gợi ý: Site đích không nhận được header Authorization (hoặc bị redirect http/https, www/non-www làm rơi header). Hãy kiểm tra URL Website khớp chính xác site đích, đảm bảo server đích cho phép truyền HTTP_AUTHORIZATION (Apache cần CGIPassAuth On / rule Rewrite), và kiểm tra lại Username + Application Password.', 'seo-web' );
+		} else {
+			$hint = __( 'Gợi ý: Kiểm tra lại Username, Application Password, quyền tạo/đăng bài của tài khoản và kết nối REST API (/wp-json/wp/v2) trên site đích.', 'seo-web' );
+		}
+
+		return sprintf(
+			__( 'Lỗi REST API [HTTP %1$d | %2$s]: %3$s — %4$s', 'seo-web' ),
+			$code,
+			$err_code,
+			$api_msg,
+			$hint
+		);
+	}
+
+	/**
+	 * AJAX handler: test local permissions or remote WordPress REST API connection.
+	 *
+	 * @return void
+	 */
+	public function ajax_test_connection() {
+		check_ajax_referer( 'seo_web_admin_nonce', 'nonce' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Bạn không có đủ quyền thực hiện thao tác này.', 'seo-web' ) ), 403 );
+		}
+
+		$web_id = isset( $_POST['web_id'] ) ? intval( $_POST['web_id'] ) : 0;
+		if ( ! $web_id || SEO_Web_CPT_Web::POST_TYPE !== get_post_type( $web_id ) ) {
+			wp_send_json_error( array( 'message' => __( 'Website được chọn không hợp lệ.', 'seo-web' ) ) );
+		}
+
+		$params = $this->resolve_connection_params( $web_id, wp_unslash( $_POST ) );
+		if ( is_wp_error( $params ) ) {
+			wp_send_json_error( array( 'message' => $params->get_error_message() ) );
+		}
+
+		if ( 'local' === $params['mode'] ) {
+			if ( ! current_user_can( 'publish_posts' ) ) {
+				wp_send_json_error( array( 'message' => __( 'Tài khoản hiện tại không có quyền đăng bài (publish_posts) trên website này.', 'seo-web' ) ) );
+			}
+			wp_send_json_success(
+				array(
+					'site_url'  => $params['site_url'],
+					'admin_url' => $params['admin_url'],
+					'message'   => sprintf(
+						__( 'Chế độ Nội bộ sẵn sàng cho %s: Đã xác nhận quyền tạo bài viết trực tiếp.', 'seo-web' ),
+						$params['site_url']
+					),
+				)
+			);
+		}
+
+		if ( '' === $params['remote_username'] || '' === $params['remote_app_password'] ) {
+			wp_send_json_error( array( 'message' => __( 'Vui lòng nhập đầy đủ Username WordPress và Application Password.', 'seo-web' ) ) );
+		}
+
+		$user_res = wp_remote_get(
+			$params['site_url'] . '/wp-json/wp/v2/users/me',
+			array(
+				'timeout' => 15,
+				'headers' => $this->build_rest_auth_headers( $params['remote_username'], $params['remote_app_password'], false ),
+			)
+		);
+
+		if ( is_wp_error( $user_res ) ) {
+			wp_send_json_error( array( 'message' => $user_res->get_error_message() ) );
+		}
+
+		$code = (int) wp_remote_retrieve_response_code( $user_res );
+		$body = json_decode( wp_remote_retrieve_body( $user_res ), true );
+		if ( 200 !== $code || empty( $body['id'] ) ) {
+			wp_send_json_error( array( 'message' => $this->format_rest_error( $code, $body ) ) );
+		}
+
+		wp_send_json_success(
+			array(
+				'site_url'  => $params['site_url'],
+				'admin_url' => $params['admin_url'],
+				'message'   => sprintf(
+					__( 'Kết nối WordPress REST API thành công tới %1$s! Tài khoản: %2$s (ID: %3$d).', 'seo-web' ),
+					$params['site_url'],
+					sanitize_text_field( $body['name'] ?? $params['remote_username'] ),
+					intval( $body['id'] )
+				),
+			)
+		);
+	}
+}

@@ -1,0 +1,1057 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the SEO Web package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: SEO Web 1.0.0\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-02 17:29+0700\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: vi\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:69
+msgid "Định dạng tệp JSON không hợp lệ."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:73
+msgid "Tệp JSON phải là khóa Google Cloud Service Account."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:82
+msgid "Tệp JSON Service Account bị thiếu trường client_email hoặc private_key."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:86
+msgid "Không thể đọc khóa riêng tư RSA bằng OpenSSL."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:145
+msgid "Chưa cấu hình thông tin Google Service Account."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:155
+msgid ""
+"Máy chủ cần bật PHP OpenSSL extension để xác thực Google Service Account."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:180
+msgid "Không thể ký chữ ký số JWT OAuth2."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:206
+msgid "Yêu cầu lấy OAuth2 token thất bại."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:248
+#, php-format
+msgid "GSC API trả về mã lỗi HTTP %d."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:257
+#, php-format
+msgid "Kết nối Google Search Console thành công (truy cập được %d property)."
+msgid_plural ""
+"Kết nối Google Search Console thành công (truy cập được %d properties)."
+msgstr[0] ""
+msgstr[1] ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:329
+#, php-format
+msgid "GA4 API trả về mã lỗi HTTP %d."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:335
+#, php-format
+msgid "Kết nối thành công tới GA4 Property %s."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:336
+msgid "Kết nối thành công tới Google Analytics 4 Admin API."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:350
+msgid "Website này chưa được cấu hình Google Search Console Property."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:386
+#, php-format
+msgid "GSC Search Analytics API trả về mã lỗi HTTP %d."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:403
+msgid "Website này chưa được cấu hình GA4 Property ID."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:439
+#, php-format
+msgid "GA4 Data API trả về mã lỗi HTTP %d."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:456
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:658
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/class-action-plan-engine.php:132
+msgid "Bạn không có đủ quyền thực hiện thao tác này."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:479
+msgid "Chưa có dữ liệu khóa JSON được cung cấp."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:489
+msgid "Đã lưu thông tin Google Service Account thành công."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-google-api.php:505
+msgid "Đã xóa thông tin xác thực."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:60
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:61
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:709
+msgid "Phân tích SEO"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:214
+msgid ""
+"Chưa cấu hình khóa JSON Google Service Account. Vào SEO Web → Cài đặt → Cấu "
+"hình API để tải khóa lên."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:222
+msgid ""
+"GSC Property is not set for this website. Edit the website record to add sc-"
+"domain:example.com or https://example.com/."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:419
+msgid ""
+"GA4 Property ID is not set for this website. Edit the website record to add "
+"the numeric GA4 Property ID."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:666
+msgid "Website được chọn không hợp lệ."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:712
+msgid "Đã nối GSC"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:712
+msgid "Thiếu GSC"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:715
+msgid "Đã nối GA4"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:715
+msgid "Thiếu GA4"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:728
+msgid "Chọn Website"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:738
+msgid "Khoảng thời gian"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:740
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:173
+msgid "7 ngày qua"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:741
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:174
+msgid "28 ngày qua"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:742
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:175
+msgid "90 ngày qua"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:746
+msgid "Làm mới dữ liệu"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:753
+msgid "Chưa có Website nào đang hoạt động"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:754
+msgid ""
+"Hãy thêm website tại SEO Web → Thêm Website mới và cấu hình GSC Property & "
+"GA4 Property ID để xem báo cáo phân tích."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:756
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:56
+msgid "Thêm Website mới"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:764
+msgid "Các chế độ xem phân tích"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:766
+msgid "Tổng quan & Cơ hội SEO"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:769
+msgid "Kế hoạch hành động (Action Plan)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:777
+msgid "Các chỉ số hiệu suất chính"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:779
+msgid "Tổng Clicks (GSC)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:787
+msgid "Tổng Impressions (GSC)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:795
+msgid "CTR trung bình (GSC)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:803
+msgid "Vị trí trung bình (GSC)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:811
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:903
+#: app/public/wp-content/plugins/seo-web/seo-web.php:184
+msgid "Organic Sessions (GA4)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:819
+msgid "Engagement Rate (GA4)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:831
+msgid "Xu hướng hiệu suất: Clicks (GSC) vs. Organic Sessions (GA4)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:832
+msgid "Đang tải khoảng thời gian..."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:847
+msgid "Cơ hội tối ưu SEO nổi bật"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:848
+msgid ""
+"Phát hiện từ khóa dễ bứt phá, từ khóa top đầu có CTR thấp và toàn bộ truy "
+"vấn tìm kiếm."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:852
+msgid "Lọc từ khóa..."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:857
+msgid "Nhóm cơ hội SEO"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:859
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-striking-distance-analyzer.php:28
+msgid "Từ khóa tiềm năng (Vị trí 4–15)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:862
+msgid "CTR thấp (Vị trí ≤ 5, CTR < 3%)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:865
+msgid "Từ khóa hàng đầu"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:873
+msgid "Từ khóa (Query)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:874
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:928
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:951
+#: app/public/wp-content/plugins/seo-web/seo-web.php:216
+msgid "Clicks"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:875
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:901
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:929
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:952
+#: app/public/wp-content/plugins/seo-web/seo-web.php:217
+msgid "Impressions"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:876
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:930
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:953
+msgid "CTR"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:877
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:902
+msgid "Vị trí TB"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:881
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:909
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:935
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:958
+msgid "Đang tải dữ liệu..."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:891
+msgid "Hiệu suất trang đích (GSC + GA4 Organic)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:892
+msgid ""
+"Các hàng được tô màu vàng hổ phách là trang có lượt click tìm kiếm nhưng "
+"Engagement Rate dưới 40%."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:899
+msgid "Đường dẫn trang (URL)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:900
+#: app/public/wp-content/plugins/seo-web/seo-web.php:183
+msgid "Clicks (GSC)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:904
+msgid "Engagement Rate"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:905
+msgid "Thời gian TB"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:920
+msgid "Hiệu suất theo thiết bị (GSC)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:921
+msgid "So sánh hiển thị tìm kiếm giữa Mobile, Desktop và Tablet."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:927
+msgid "Thiết bị"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:931
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:954
+#: app/public/wp-content/plugins/seo-web/seo-web.php:219
+msgid "Vị trí"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:943
+msgid "Top 5 quốc gia (GSC)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:944
+msgid "Các thị trường mang lại lượng truy cập tìm kiếm tự nhiên cao nhất."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:950
+msgid "Quốc gia"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:971
+msgid "Kế hoạch hành động SEO (Action Plan)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:972
+msgid ""
+"Danh sách công việc tối ưu được tạo tự động từ dữ liệu GSC & GA4. Theo dõi "
+"chỉ số gốc (Baseline) so với hiện tại và ghi chú tiến độ."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:978
+msgid "Lọc theo bộ phân tích"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:980
+#: app/public/wp-content/plugins/seo-web/seo-web.php:193
+msgid "Tất cả bộ phân tích"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:983
+msgid "Lọc theo trạng thái"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:985
+msgid "Tất cả trạng thái"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:986
+#: app/public/wp-content/plugins/seo-web/seo-web.php:197
+msgid "Chờ xử lý"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:987
+#: app/public/wp-content/plugins/seo-web/seo-web.php:198
+msgid "Đang thực hiện"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:988
+#: app/public/wp-content/plugins/seo-web/seo-web.php:199
+msgid "Hoàn thành"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:989
+#: app/public/wp-content/plugins/seo-web/seo-web.php:200
+msgid "Bỏ qua"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-analytics.php:998
+msgid "Đang tải danh sách công việc..."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:53
+msgid "Cài đặt SEO Web"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:54
+msgid "Cài đặt"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:137
+msgid "SEO Web"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:141
+msgid ""
+"Quản lý cấu hình theo dõi mặc định, thông tin Google Service Account và kết "
+"nối API GSC / GA4."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:145
+msgid "Các mục cài đặt SEO Web"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:147
+msgid "Cài đặt chung"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:150
+msgid "Cấu hình API"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:153
+msgid "Kiểm tra kết nối"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:161
+msgid "Thiết lập theo dõi mặc định"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:162
+msgid ""
+"Cấu hình khoảng thời gian báo cáo mặc định, thời gian lưu đệm (cache) và "
+"nhật ký chẩn đoán."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:169
+msgid "Khoảng thời gian mặc định"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:181
+msgid "Thời gian lưu Cache API (phút)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:191
+msgid "GA4 Property ID mặc định"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:197
+msgid "Mã số GA4 Property ID (tùy chọn) dùng khi chạy kiểm tra báo cáo GA4."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:201
+msgid "Ghi nhật ký gỡ lỗi (Debug)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:206
+msgid "Bật ghi nhật ký chẩn đoán khi WP_DEBUG đang kích hoạt."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:213
+msgid "Lưu cài đặt"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:223
+msgid "Google Service Account"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:224
+msgid ""
+"Tải lên tệp khóa JSON (Service Account JSON Key) từ Google Cloud để truy cập "
+"Google Search Console và GA4."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:227
+#: app/public/wp-content/plugins/seo-web/seo-web.php:175
+msgid "Đã cấu hình"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:227
+#: app/public/wp-content/plugins/seo-web/seo-web.php:176
+msgid "Chưa cấu hình"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:234
+msgid "Project ID:"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:238
+msgid "Email Service Account:"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:242
+msgid "Cập nhật lần cuối:"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:248
+msgid "Tệp khóa Service Account JSON"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:251
+msgid ""
+"Hãy cấp quyền Đọc (Restricted/Full) cho email Service Account trong Google "
+"Search Console và quyền Người xem (Viewer) trong GA4."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:260
+msgid "Tải lên & Lưu khóa"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:263
+msgid "Xóa thông tin xác thực"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:273
+msgid "Kiểm tra kết nối API"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:274
+msgid ""
+"Kiểm tra xem khóa Google Service Account đã lưu có xác thực và truy vấn được "
+"Google Search Console và GA4 hay không."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:284
+msgid "Google Search Console (GSC)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:286
+msgid ""
+"Kiểm tra trao đổi token OAuth2 và liệt kê các GSC Property có quyền truy cập."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:288
+msgid "Kiểm tra kết nối GSC"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:298
+msgid "Google Analytics 4 (GA4)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:300
+msgid ""
+"Kiểm tra trao đổi token OAuth2 và truy vấn GA4 Property ID đã cấu hình (hoặc "
+"danh sách tài khoản GA4 Admin)."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-settings.php:302
+msgid "Kiểm tra kết nối GA4"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:51
+msgctxt "post type general name"
+msgid "Danh sách Website"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:52
+msgctxt "post type singular name"
+msgid "Website"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:53
+msgctxt "admin menu"
+msgid "SEO Web"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:54
+msgctxt "add new on admin bar"
+msgid "Website"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:55
+msgctxt "website"
+msgid "Thêm mới"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:57
+msgid "Website mới"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:58
+msgid "Chỉnh sửa Website"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:59
+msgid "Xem Website"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:60
+msgid "Tất cả Website"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:61
+msgid "Tìm kiếm Website"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:62
+msgid "Không tìm thấy website nào."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:63
+msgid "Không có website nào trong Thùng rác."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:95
+msgid "Cấu hình SEO & Thuộc tính Website"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:128
+msgid "Chi tiết SEO & Theo dõi Website"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:131
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:191
+msgid "Xem Phân tích"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:138
+msgid "URL Website"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:142
+msgid "Địa chỉ URL chính thức (canonical) của website."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:146
+msgid "Google Search Console Property"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:150
+msgid ""
+"Nhập sc-domain:example.com hoặc tiền tố URL đầy đủ (https://example.com/)."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:154
+msgid "GA4 Property ID"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:158
+msgid ""
+"Mã số Property ID của Google Analytics 4 (không nhập tiền tố \"properties/"
+"\")."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:162
+msgid "Trạng thái theo dõi"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:164
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:311
+msgid "Đang hoạt động"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:165
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:311
+msgid "Tạm dừng"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:170
+msgid "Ghi chú SEO"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:265
+msgid "Tên Website"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:266
+msgid "URL"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:267
+msgid "GSC Property"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:268
+msgid "GA4 ID"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/class-cpt-web.php:269
+msgid "Trạng thái"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-low-ctr-analyzer.php:28
+msgid "CTR thấp (Top 5)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-low-ctr-analyzer.php:63
+#, php-format
+msgid ""
+"Từ khóa \"%1$s\" đã đạt thứ hạng %2$.1f nhưng CTR chỉ đạt %3$.2f%% trên %4$s "
+"Impressions (thấp hơn mức chuẩn 3.0%% của nhóm Top 5)."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-low-ctr-analyzer.php:70
+msgid "URL mục tiêu"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-low-ctr-analyzer.php:73
+#, php-format
+msgid ""
+"Viết lại SEO Title cho %1$s để đưa \"%2$s\" lên đầu kèm điểm khác biệt rõ "
+"ràng về giá trị."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-low-ctr-analyzer.php:74
+#, php-format
+msgid ""
+"Cập nhật Meta Description nêu bật lợi ích cụ thể và lời kêu gọi hành động "
+"(CTA) phù hợp với \"%s\"."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-low-ctr-analyzer.php:75
+msgid ""
+"Kiểm tra bổ sung Schema (FAQ/Review/Giá) hoặc cập nhật năm mới/thông tin ưu "
+"đãi để tăng độ nổi bật trên SERP."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-low-ctr-analyzer.php:83
+#, php-format
+msgid "Cải thiện CTR cho từ khóa Top 5 \"%s\""
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-engagement-gap-analyzer.php:28
+msgid "Tương tác thấp (Engagement Gap)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-engagement-gap-analyzer.php:64
+#, php-format
+msgid ""
+"Trang %1$s có %2$s Organic Sessions trên GA4 (%3$s Clicks trên GSC) nhưng "
+"Engagement Rate chỉ đạt %4$.1f%% (dưới ngưỡng 40%%), cho thấy nội dung chưa "
+"khớp ý định tìm kiếm hoặc trải nghiệm đầu trang chưa tốt."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-engagement-gap-analyzer.php:72
+#, php-format
+msgid ""
+"Kiểm tra phần đầu trang (above-the-fold) và đoạn mở đầu trên %s để đảm bảo "
+"khớp ngay với ý định tìm kiếm."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-engagement-gap-analyzer.php:73
+msgid ""
+"Thêm mục lục điều hướng nhanh, nút CTA rõ ràng hoặc bảng so sánh trực quan "
+"để giảm tỷ lệ thoát nhanh."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-engagement-gap-analyzer.php:74
+msgid ""
+"Kiểm tra Core Web Vitals trên thiết bị di động và tốc độ tải trang để người "
+"dùng không rời trang trước khi nội dung hiển thị."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-engagement-gap-analyzer.php:82
+#, php-format
+msgid "Khắc phục tương tác tự nhiên thấp tại %s"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-striking-distance-analyzer.php:63
+#, php-format
+msgid ""
+"Từ khóa \"%1$s\" đang ở vị trí trung bình %2$.1f với %3$s Impressions và "
+"%4$s Clicks. Đẩy từ khóa này vào Top 3 sẽ giúp tăng đáng kể lượng truy cập "
+"tìm kiếm."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-striking-distance-analyzer.php:70
+msgid "trang đích tương ứng"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-striking-distance-analyzer.php:73
+#, php-format
+msgid ""
+"Kiểm tra từ khóa \"%1$s\" đã xuất hiện tự nhiên trong thẻ H1 hoặc H2 chính "
+"của %2$s chưa."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-striking-distance-analyzer.php:74
+#, php-format
+msgid ""
+"Bổ sung chiều sâu nội dung hoặc thêm mục FAQ ngắn gọn giải đáp các ý định "
+"tìm kiếm phụ quanh \"%s\"."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-striking-distance-analyzer.php:75
+#, php-format
+msgid ""
+"Thêm 2–3 liên kết nội bộ (internal link) theo ngữ cảnh từ các bài viết liên "
+"quan có độ uy tín cao trỏ về bằng biến thể \"%s\"."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/analyzers/class-striking-distance-analyzer.php:83
+#, php-format
+msgid "Đẩy từ khóa \"%s\" từ cuối trang 1/đầu trang 2 vào Top 3"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/class-action-plan-repository.php:169
+msgid "System Analyzer"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/class-action-plan-repository.php:170
+msgid "Công việc được phát hiện từ dữ liệu hiệu suất GSC/GA4."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/class-action-plan-repository.php:250
+msgid "Trạng thái công việc không hợp lệ."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/class-action-plan-repository.php:257
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/class-action-plan-repository.php:323
+msgid "Không tìm thấy công việc trong Action Plan."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/class-action-plan-repository.php:264
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/class-action-plan-repository.php:330
+msgid "Quản trị viên"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/includes/action-plan/class-action-plan-repository.php:316
+msgid "Vui lòng nhập nội dung ghi chú trước khi lưu."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:169
+msgid "Đang kiểm tra kết nối..."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:170
+msgid "Đang tải lên và xác thực JSON key..."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:171
+msgid "Đang xóa thông tin xác thực..."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:172
+msgid "Vui lòng chọn tệp Service Account .json hợp lệ."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:173
+msgid "Bạn có chắc muốn xóa thông tin Google Service Account đã lưu không?"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:174
+msgid "Yêu cầu thất bại. Vui lòng kiểm tra kết nối mạng hoặc nhật ký máy chủ."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:177
+msgid "Đã lưu."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:178
+msgid "Tải lên thất bại."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:179
+msgid "Đã xóa."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:180
+msgid "Thao tác thất bại."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:181
+msgid "Thành công."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:182
+msgid "Kết nối thất bại."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:185
+msgid "Không tìm thấy từ khóa phù hợp trong chế độ xem này."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:186
+msgid "Chưa có dữ liệu trang đích trong khoảng thời gian này."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:187
+msgid "Tương tác thấp"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:188
+msgid "Chưa có dữ liệu."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:189
+msgid "Không thể tải dữ liệu phân tích."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:190
+msgid "Không thể kết nối tới điểm cuối AJAX của WordPress."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:191
+msgid "Dữ liệu đệm (Cache)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:192
+msgid "Dữ liệu trực tiếp"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:194
+msgid "Không có công việc nào khớp với bộ lọc đã chọn."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:195
+msgid "Chưa có công việc tối ưu nào được tạo cho khoảng thời gian này."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:196
+msgid "Chưa có lịch sử hoạt động."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:201
+msgid "Mức độ:"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:202
+msgid "Cao"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:203
+msgid "Trung bình"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:204
+msgid "Thấp"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:205
+msgid "Sao chép tóm tắt"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:206
+msgid "Đã sao chép!"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:207
+msgid "Từ khóa:"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:208
+msgid "Ghi chú:"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:209
+msgid "Thêm ghi chú tối ưu (vd: Đã cập nhật thẻ H1 và Meta Description)..."
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:210
+msgid "Lưu ghi chú"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:211
+msgid "Lịch sử"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:212
+msgid "Tổng số:"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:213
+msgid "Ưu tiên cao đang mở:"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:214
+msgid "Đang thực hiện:"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:215
+msgid "Hoàn thành:"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:218
+msgid "CTR (%)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:220
+msgid "Organic Sessions"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:221
+msgid "Engagement Rate (%)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:222
+msgid "Thời gian TB (giây)"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:223
+msgid "Công việc tối ưu SEO:"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:224
+msgid "Bộ phân tích:"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:225
+msgid "Mức độ ưu tiên:"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:226
+msgid "URL mục tiêu:"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:227
+msgid "Từ khóa mục tiêu:"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:228
+msgid "Chẩn đoán:"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:229
+msgid "Hành động đề xuất:"
+msgstr ""
+
+#: app/public/wp-content/plugins/seo-web/seo-web.php:230
+msgid "Ghi chú nhóm:"
+msgstr ""

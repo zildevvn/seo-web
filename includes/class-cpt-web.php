@@ -38,6 +38,7 @@ class SEO_Web_CPT_Web {
 		add_action( 'save_post_' . self::POST_TYPE, array( $this, 'save_meta_boxes' ) );
 		add_filter( 'manage_' . self::POST_TYPE . '_posts_columns', array( $this, 'define_columns' ) );
 		add_action( 'manage_' . self::POST_TYPE . '_posts_custom_column', array( $this, 'render_column' ), 10, 2 );
+		add_filter( 'post_row_actions', array( $this, 'add_row_actions' ), 10, 2 );
 	}
 
 	/**
@@ -47,19 +48,19 @@ class SEO_Web_CPT_Web {
 	 */
 	public function register_post_type() {
 		$labels = array(
-			'name'               => _x( 'Websites', 'post type general name', 'seo-web' ),
+			'name'               => _x( 'Danh sách Website', 'post type general name', 'seo-web' ),
 			'singular_name'      => _x( 'Website', 'post type singular name', 'seo-web' ),
 			'menu_name'          => _x( 'SEO Web', 'admin menu', 'seo-web' ),
 			'name_admin_bar'     => _x( 'Website', 'add new on admin bar', 'seo-web' ),
-			'add_new'            => _x( 'Add New', 'website', 'seo-web' ),
-			'add_new_item'       => __( 'Add New Website', 'seo-web' ),
-			'new_item'           => __( 'New Website', 'seo-web' ),
-			'edit_item'          => __( 'Edit Website', 'seo-web' ),
-			'view_item'          => __( 'View Website', 'seo-web' ),
-			'all_items'          => __( 'All Websites', 'seo-web' ),
-			'search_items'       => __( 'Search Websites', 'seo-web' ),
-			'not_found'          => __( 'No websites found.', 'seo-web' ),
-			'not_found_in_trash' => __( 'No websites found in Trash.', 'seo-web' ),
+			'add_new'            => _x( 'Thêm mới', 'website', 'seo-web' ),
+			'add_new_item'       => __( 'Thêm Website mới', 'seo-web' ),
+			'new_item'           => __( 'Website mới', 'seo-web' ),
+			'edit_item'          => __( 'Chỉnh sửa Website', 'seo-web' ),
+			'view_item'          => __( 'Xem Website', 'seo-web' ),
+			'all_items'          => __( 'Tất cả Website', 'seo-web' ),
+			'search_items'       => __( 'Tìm kiếm Website', 'seo-web' ),
+			'not_found'          => __( 'Không tìm thấy website nào.', 'seo-web' ),
+			'not_found_in_trash' => __( 'Không có website nào trong Thùng rác.', 'seo-web' ),
 		);
 
 		$args = array(
@@ -91,7 +92,7 @@ class SEO_Web_CPT_Web {
 	public function register_meta_boxes() {
 		add_meta_box(
 			'seo_web_details',
-			__( 'Website SEO & Property Settings', 'seo-web' ),
+			__( 'Cấu hình SEO & Thuộc tính Website', 'seo-web' ),
 			array( $this, 'render_meta_box' ),
 			self::POST_TYPE,
 			'normal',
@@ -117,14 +118,28 @@ class SEO_Web_CPT_Web {
 		if ( empty( $status ) ) {
 			$status = 'active';
 		}
+
+		$analytics_url = admin_url( 'admin.php?page=seo-web-analytics&web_id=' . intval( $post->ID ) );
 		?>
-		<div class="seo-web-metabox">
+		<div class="seo-web-metabox-wrap">
+			<?php if ( 'auto-draft' !== $post->post_status && current_user_can( 'manage_options' ) ) : ?>
+				<div class="seo-web-metabox-header">
+					<span class="seo-web-metabox-header__label">
+						<?php esc_html_e( 'Chi tiết SEO & Theo dõi Website', 'seo-web' ); ?>
+					</span>
+					<a href="<?php echo esc_url( $analytics_url ); ?>" class="button button-secondary">
+						<?php esc_html_e( 'Xem Phân tích', 'seo-web' ); ?>
+					</a>
+				</div>
+			<?php endif; ?>
+
+			<div class="seo-web-metabox">
 			<div class="seo-web-field-row">
-				<label for="seo_web_url"><?php esc_html_e( 'Website URL', 'seo-web' ); ?></label>
+				<label for="seo_web_url"><?php esc_html_e( 'URL Website', 'seo-web' ); ?></label>
 				<input type="url" id="seo_web_url" name="seo_web_url" class="regular-text"
 					value="<?php echo esc_attr( $site_url ); ?>"
 					placeholder="https://example.com" />
-				<p class="description"><?php esc_html_e( 'Primary canonical URL of the website.', 'seo-web' ); ?></p>
+				<p class="description"><?php esc_html_e( 'Địa chỉ URL chính thức (canonical) của website.', 'seo-web' ); ?></p>
 			</div>
 
 			<div class="seo-web-field-row">
@@ -132,7 +147,7 @@ class SEO_Web_CPT_Web {
 				<input type="text" id="seo_web_gsc_property" name="seo_web_gsc_property" class="regular-text"
 					value="<?php echo esc_attr( $gsc_property ); ?>"
 					placeholder="sc-domain:example.com" />
-				<p class="description"><?php esc_html_e( 'Use sc-domain:example.com or full URL prefix (https://example.com/).', 'seo-web' ); ?></p>
+				<p class="description"><?php esc_html_e( 'Nhập sc-domain:example.com hoặc tiền tố URL đầy đủ (https://example.com/).', 'seo-web' ); ?></p>
 			</div>
 
 			<div class="seo-web-field-row">
@@ -140,23 +155,43 @@ class SEO_Web_CPT_Web {
 				<input type="text" id="seo_web_ga4_property_id" name="seo_web_ga4_property_id" class="regular-text"
 					value="<?php echo esc_attr( $ga4_property_id ); ?>"
 					placeholder="123456789" />
-				<p class="description"><?php esc_html_e( 'Numeric Google Analytics 4 Property ID (without "properties/" prefix).', 'seo-web' ); ?></p>
+				<p class="description"><?php esc_html_e( 'Mã số Property ID của Google Analytics 4 (không nhập tiền tố "properties/").', 'seo-web' ); ?></p>
 			</div>
 
 			<div class="seo-web-field-row">
-				<label for="seo_web_status"><?php esc_html_e( 'Tracking Status', 'seo-web' ); ?></label>
+				<label for="seo_web_status"><?php esc_html_e( 'Trạng thái theo dõi', 'seo-web' ); ?></label>
 				<select id="seo_web_status" name="seo_web_status">
-					<option value="active" <?php selected( $status, 'active' ); ?>><?php esc_html_e( 'Active', 'seo-web' ); ?></option>
-					<option value="paused" <?php selected( $status, 'paused' ); ?>><?php esc_html_e( 'Paused', 'seo-web' ); ?></option>
+					<option value="active" <?php selected( $status, 'active' ); ?>><?php esc_html_e( 'Đang hoạt động', 'seo-web' ); ?></option>
+					<option value="paused" <?php selected( $status, 'paused' ); ?>><?php esc_html_e( 'Tạm dừng', 'seo-web' ); ?></option>
 				</select>
 			</div>
 
-			<div class="seo-web-field-row">
-				<label for="seo_web_notes"><?php esc_html_e( 'SEO Notes', 'seo-web' ); ?></label>
+			<div class="seo-web-field-row seo-web-field-row--full">
+				<label for="seo_web_notes"><?php esc_html_e( 'Ghi chú SEO', 'seo-web' ); ?></label>
 				<textarea id="seo_web_notes" name="seo_web_notes" rows="4" class="large-text"><?php echo esc_textarea( $notes ); ?></textarea>
+			</div>
 			</div>
 		</div>
 		<?php
+	}
+
+	/**
+	 * Add "View Analytics" action to All Websites row actions.
+	 *
+	 * @param array   $actions Existing row actions.
+	 * @param WP_Post $post    Current post object.
+	 * @return array
+	 */
+	public function add_row_actions( $actions, $post ) {
+		if ( self::POST_TYPE === $post->post_type && current_user_can( 'manage_options' ) && 'trash' !== $post->post_status ) {
+			$url = admin_url( 'admin.php?page=seo-web-analytics&web_id=' . intval( $post->ID ) );
+			$actions['seo_web_analytics'] = sprintf(
+				'<a href="%s">%s</a>',
+				esc_url( $url ),
+				esc_html__( 'Xem Phân tích', 'seo-web' )
+			);
+		}
+		return $actions;
 	}
 
 	/**
@@ -227,11 +262,11 @@ class SEO_Web_CPT_Web {
 		if ( isset( $columns['cb'] ) ) {
 			$new_columns['cb'] = $columns['cb'];
 		}
-		$new_columns['title']           = __( 'Website Name', 'seo-web' );
+		$new_columns['title']           = __( 'Tên Website', 'seo-web' );
 		$new_columns['seo_web_url']     = __( 'URL', 'seo-web' );
 		$new_columns['seo_web_gsc']     = __( 'GSC Property', 'seo-web' );
 		$new_columns['seo_web_ga4']     = __( 'GA4 ID', 'seo-web' );
-		$new_columns['seo_web_status']  = __( 'Status', 'seo-web' );
+		$new_columns['seo_web_status']  = __( 'Trạng thái', 'seo-web' );
 		if ( isset( $columns['date'] ) ) {
 			$new_columns['date'] = $columns['date'];
 		}
@@ -273,7 +308,7 @@ class SEO_Web_CPT_Web {
 			case 'seo_web_status':
 				$status = get_post_meta( $post_id, '_seo_web_status', true );
 				$status = ( 'paused' === $status ) ? 'paused' : 'active';
-				$label  = ( 'paused' === $status ) ? __( 'Paused', 'seo-web' ) : __( 'Active', 'seo-web' );
+				$label  = ( 'paused' === $status ) ? __( 'Tạm dừng', 'seo-web' ) : __( 'Đang hoạt động', 'seo-web' );
 				printf(
 					'<span class="seo-web-badge seo-web-badge--%s">%s</span>',
 					esc_attr( $status ),
