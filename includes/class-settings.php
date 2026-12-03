@@ -24,6 +24,20 @@ class SEO_Web_Settings {
 	const PAGE_SLUG    = 'seo-web-settings';
 
 	/**
+	 * Masked placeholder shown when AI API Key is saved.
+	 *
+	 * @var string
+	 */
+	const PASSWORD_MASK = '************';
+
+	/**
+	 * Allowed AI providers.
+	 *
+	 * @var string[]
+	 */
+	const ALLOWED_AI_PROVIDERS = array( 'fallback_seo_draft', 'openai', 'gemini' );
+
+	/**
 	 * Google API service instance.
 	 *
 	 * @var SEO_Web_Google_API
@@ -86,6 +100,87 @@ class SEO_Web_Settings {
 			'cache_ttl_minutes'       => 60,
 			'default_ga4_property_id' => '',
 			'debug_logging'           => 0,
+			'ai_provider'             => 'fallback_seo_draft',
+			'ai_model'                => 'gpt-4o-mini',
+			'ai_api_key_enc'          => '',
+		);
+	}
+
+	/**
+	 * Encrypt a secret string before storing in DB.
+	 *
+	 * @param string $plain Plaintext secret.
+	 * @return string
+	 */
+	public static function encrypt_secret( $plain ) {
+		$plain = (string) $plain;
+		if ( '' === $plain ) {
+			return '';
+		}
+		$key = hash( 'sha256', ( function_exists( 'wp_salt' ) ? wp_salt( 'auth' ) : 'seo-web-salt' ), true );
+		if ( function_exists( 'openssl_encrypt' ) ) {
+			$iv_len = openssl_cipher_iv_length( 'AES-256-CBC' );
+			$iv     = openssl_random_pseudo_bytes( $iv_len );
+			$enc    = openssl_encrypt( $plain, 'AES-256-CBC', $key, OPENSSL_RAW_DATA, $iv );
+			if ( false !== $enc ) {
+				return 'enc1:' . base64_encode( $iv . $enc );
+			}
+		}
+		return 'b64:' . base64_encode( $plain );
+	}
+
+	/**
+	 * Decrypt a stored secret string.
+	 *
+	 * @param string $stored Stored ciphertext.
+	 * @return string
+	 */
+	public static function decrypt_secret( $stored ) {
+		$stored = (string) $stored;
+		if ( '' === $stored ) {
+			return '';
+		}
+		if ( 0 === strpos( $stored, 'enc1:' ) && function_exists( 'openssl_decrypt' ) ) {
+			$raw    = base64_decode( substr( $stored, 5 ), true );
+			$iv_len = openssl_cipher_iv_length( 'AES-256-CBC' );
+			if ( false !== $raw && strlen( $raw ) > $iv_len ) {
+				$iv  = substr( $raw, 0, $iv_len );
+				$enc = substr( $raw, $iv_len );
+				$key = hash( 'sha256', ( function_exists( 'wp_salt' ) ? wp_salt( 'auth' ) : 'seo-web-salt' ), true );
+				$dec = openssl_decrypt( $enc, 'AES-256-CBC', $key, OPENSSL_RAW_DATA, $iv );
+				return false !== $dec ? $dec : '';
+			}
+		}
+		if ( 0 === strpos( $stored, 'b64:' ) ) {
+			$dec = base64_decode( substr( $stored, 4 ), true );
+			return false !== $dec ? $dec : '';
+		}
+		return $stored;
+	}
+
+	/**
+	 * Retrieve global AI configuration (decrypted server-side only).
+	 *
+	 * @return array
+	 */
+	public static function get_ai_settings() {
+		$opts = get_option( self::OPTION_NAME, array() );
+		$opts = is_array( $opts ) ? $opts : array();
+
+		$provider = isset( $opts['ai_provider'] ) ? sanitize_key( $opts['ai_provider'] ) : 'fallback_seo_draft';
+		if ( ! in_array( $provider, self::ALLOWED_AI_PROVIDERS, true ) ) {
+			$provider = 'fallback_seo_draft';
+		}
+
+		$model      = ! empty( $opts['ai_model'] ) ? sanitize_text_field( (string) $opts['ai_model'] ) : 'gpt-4o-mini';
+		$enc        = (string) ( $opts['ai_api_key_enc'] ?? '' );
+		$ai_api_key = self::decrypt_secret( $enc );
+
+		return array(
+			'ai_provider'    => $provider,
+			'ai_model'       => $model,
+			'ai_api_key'     => $ai_api_key,
+			'has_ai_api_key' => '' !== $ai_api_key,
 		);
 	}
 
@@ -97,6 +192,8 @@ class SEO_Web_Settings {
 	 */
 	public function sanitize_settings( $input ) {
 		$defaults = $this->get_defaults();
+		$existing = get_option( self::OPTION_NAME, array() );
+		$existing = is_array( $existing ) ? $existing : array();
 		$input    = is_array( $input ) ? $input : array();
 
 		$allowed_ranges = array( 7, 28, 90 );
@@ -109,11 +206,29 @@ class SEO_Web_Settings {
 		$ga4_id    = isset( $input['default_ga4_property_id'] ) ? preg_replace( '/\D/', '', sanitize_text_field( $input['default_ga4_property_id'] ) ) : '';
 		$debug     = ! empty( $input['debug_logging'] ) ? 1 : 0;
 
+		$ai_provider = isset( $input['ai_provider'] ) ? sanitize_key( $input['ai_provider'] ) : ( $existing['ai_provider'] ?? $defaults['ai_provider'] );
+		if ( ! in_array( $ai_provider, self::ALLOWED_AI_PROVIDERS, true ) ) {
+			$ai_provider = 'fallback_seo_draft';
+		}
+
+		$ai_model = isset( $input['ai_model'] ) && '' !== trim( (string) $input['ai_model'] )
+			? sanitize_text_field( $input['ai_model'] )
+			: ( ! empty( $existing['ai_model'] ) ? sanitize_text_field( (string) $existing['ai_model'] ) : $defaults['ai_model'] );
+
+		$new_ai_key  = isset( $input['ai_api_key'] ) ? trim( (string) $input['ai_api_key'] ) : '';
+		$is_key_mask = ( '' === $new_ai_key || 1 === preg_match( '/^\*+$/', $new_ai_key ) );
+		$ai_key_enc  = ! empty( $input['clear_ai_api_key'] )
+			? ''
+			: ( ! $is_key_mask ? self::encrypt_secret( $new_ai_key ) : (string) ( $existing['ai_api_key_enc'] ?? '' ) );
+
 		return array(
 			'date_range_days'         => $date_range,
 			'cache_ttl_minutes'       => $cache_ttl,
 			'default_ga4_property_id' => $ga4_id,
 			'debug_logging'           => $debug,
+			'ai_provider'             => $ai_provider,
+			'ai_model'                => $ai_model,
+			'ai_api_key_enc'          => $ai_key_enc,
 		);
 	}
 
@@ -127,9 +242,10 @@ class SEO_Web_Settings {
 			return;
 		}
 
-		$settings = wp_parse_args( get_option( self::OPTION_NAME, array() ), $this->get_defaults() );
-		$creds    = $this->google_api->get_credentials();
-		$has_cred = $this->google_api->has_credentials();
+		$settings   = wp_parse_args( get_option( self::OPTION_NAME, array() ), $this->get_defaults() );
+		$has_ai_key = ! empty( $settings['ai_api_key_enc'] );
+		$creds      = $this->google_api->get_credentials();
+		$has_cred   = $this->google_api->has_credentials();
 		?>
 		<div class="wrap seo-web-settings">
 			<header class="seo-web-page-header">
@@ -205,6 +321,53 @@ class SEO_Web_Settings {
 											<?php checked( (int) $settings['debug_logging'], 1 ); ?> />
 										<?php esc_html_e( 'Bật ghi nhật ký chẩn đoán khi WP_DEBUG đang kích hoạt.', 'seo-web' ); ?>
 									</label>
+								</td>
+							</tr>
+							<tr>
+								<th scope="row">
+									<label for="seo_web_settings_ai_provider"><?php esc_html_e( 'AI Provider sinh nội dung (Auto-Blog)', 'seo-web' ); ?></label>
+								</th>
+								<td>
+									<select id="seo_web_settings_ai_provider" name="<?php echo esc_attr( self::OPTION_NAME ); ?>[ai_provider]">
+										<option value="fallback_seo_draft" <?php selected( $settings['ai_provider'], 'fallback_seo_draft' ); ?>><?php esc_html_e( 'Bản nháp SEO H2/H3 (Fallback không cần API Key)', 'seo-web' ); ?></option>
+										<option value="openai" <?php selected( $settings['ai_provider'], 'openai' ); ?>>OpenAI (GPT)</option>
+										<option value="gemini" <?php selected( $settings['ai_provider'], 'gemini' ); ?>>Google Gemini</option>
+									</select>
+								</td>
+							</tr>
+							<tr>
+								<th scope="row">
+									<label for="seo_web_settings_ai_model"><?php esc_html_e( 'AI Model (tùy chọn)', 'seo-web' ); ?></label>
+								</th>
+								<td>
+									<input type="text" id="seo_web_settings_ai_model" class="regular-text" placeholder="gpt-4o-mini / gemini-2.0-flash"
+										name="<?php echo esc_attr( self::OPTION_NAME ); ?>[ai_model]"
+										value="<?php echo esc_attr( $settings['ai_model'] ); ?>" />
+								</td>
+							</tr>
+							<tr>
+								<th scope="row">
+									<label for="seo_web_settings_ai_key">
+										<?php esc_html_e( 'AI API Key', 'seo-web' ); ?>
+										<?php if ( $has_ai_key ) : ?>
+											<span class="seo-web-status-pill"><?php esc_html_e( 'Đã lưu (ẩn vì bảo mật)', 'seo-web' ); ?></span>
+										<?php endif; ?>
+									</label>
+								</th>
+								<td>
+									<input type="password" id="seo_web_settings_ai_key" class="regular-text" autocomplete="new-password"
+										placeholder="<?php esc_attr_e( 'Nhập AI API Key mới để cập nhật', 'seo-web' ); ?>"
+										name="<?php echo esc_attr( self::OPTION_NAME ); ?>[ai_api_key]"
+										value="<?php echo $has_ai_key ? esc_attr( self::PASSWORD_MASK ) : ''; ?>" />
+									<?php if ( $has_ai_key ) : ?>
+										<div style="margin-top:6px;">
+											<label class="seo-web-inline-check" style="display:inline-flex;align-items:center;gap:6px;font-weight:400;">
+												<input type="checkbox" name="<?php echo esc_attr( self::OPTION_NAME ); ?>[clear_ai_api_key]" value="1" />
+												<?php esc_html_e( 'Xóa AI API Key đã lưu', 'seo-web' ); ?>
+											</label>
+										</div>
+									<?php endif; ?>
+									<p class="description"><?php esc_html_e( 'Dùng chung cho chức năng Auto-Blog trên tất cả website. Khóa được mã hóa trước khi lưu.', 'seo-web' ); ?></p>
 								</td>
 							</tr>
 						</table>

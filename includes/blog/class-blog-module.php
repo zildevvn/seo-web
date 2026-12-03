@@ -52,11 +52,43 @@ class SEO_Web_Blog_Module {
 	 */
 	public function __construct( SEO_Web_Blog_Settings $settings = null, SEO_Web_Blog_Queue $queue = null, SEO_Web_Blog_Publisher $publisher = null, SEO_Web_Blog_Autoblog $autoblog = null ) {
 		$this->settings  = $settings ? $settings : new SEO_Web_Blog_Settings();
-		$this->queue     = $queue ? $queue : new SEO_Web_Blog_Queue();
 		$this->publisher = $publisher ? $publisher : new SEO_Web_Blog_Publisher( $this->settings );
+		$this->queue     = $queue ? $queue : new SEO_Web_Blog_Queue( $this->publisher );
 		$this->autoblog  = $autoblog ? $autoblog : new SEO_Web_Blog_Autoblog( $this->settings, $this->queue, $this->publisher );
 
 		add_action( 'wp_ajax_seo_web_blog_get_data', array( $this, 'ajax_get_blog_data' ) );
+		add_action( 'wp_ajax_seo_web_blog_get_categories', array( $this, 'ajax_get_categories' ) );
+	}
+
+	/**
+	 * AJAX handler: fetch categories from target site (with optional force_refresh).
+	 *
+	 * @return void
+	 */
+	public function ajax_get_categories() {
+		check_ajax_referer( 'seo_web_admin_nonce', 'nonce' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Bạn không có đủ quyền thực hiện thao tác này.', 'seo-web' ) ), 403 );
+		}
+
+		$web_id = isset( $_POST['web_id'] ) ? intval( $_POST['web_id'] ) : 0;
+		if ( ! $web_id || SEO_Web_CPT_Web::POST_TYPE !== get_post_type( $web_id ) ) {
+			wp_send_json_error( array( 'message' => __( 'Website được chọn không hợp lệ.', 'seo-web' ) ) );
+		}
+
+		$force = ! empty( $_POST['force_refresh'] );
+		$cats  = $this->publisher->get_site_categories( $web_id, $force, wp_unslash( $_POST ) );
+		if ( is_wp_error( $cats ) ) {
+			wp_send_json_error( array( 'message' => $cats->get_error_message() ) );
+		}
+
+		wp_send_json_success(
+			array(
+				'categories' => $cats,
+				'message'    => sprintf( __( 'Đã đồng bộ %d chuyên mục từ website đích.', 'seo-web' ), count( $cats ) ),
+			)
+		);
 	}
 
 	/**
@@ -82,15 +114,18 @@ class SEO_Web_Blog_Module {
 		$suggestions   = $this->build_seo_topic_suggestions( $web_id, $days, $queue_items );
 		$autoblog      = $this->get_autoblog_status( $settings, $queue_items );
 		$autoblog_logs = $this->autoblog->get_logs( $web_id );
+		$cats_res      = $this->publisher->get_site_categories( $web_id, false );
 
 		wp_send_json_success(
 			array(
-				'web_id'        => $web_id,
-				'settings'      => $settings,
-				'queue'         => $queue_items,
-				'suggestions'   => $suggestions,
-				'autoblog'      => $autoblog,
-				'autoblog_logs' => $autoblog_logs,
+				'web_id'           => $web_id,
+				'settings'         => $settings,
+				'queue'            => $queue_items,
+				'suggestions'      => $suggestions,
+				'autoblog'         => $autoblog,
+				'autoblog_logs'    => $autoblog_logs,
+				'categories'       => is_wp_error( $cats_res ) ? array() : $cats_res,
+				'categories_error' => is_wp_error( $cats_res ) ? $cats_res->get_error_message() : '',
 			)
 		);
 	}
@@ -371,30 +406,25 @@ class SEO_Web_Blog_Module {
 								</select>
 							</div>
 
-							<div class="seo-web-field-row">
-								<label for="seo_web_blog_ai_provider"><?php esc_html_e( 'AI Provider sinh nội dung', 'seo-web' ); ?></label>
-								<select id="seo_web_blog_ai_provider" name="ai_provider">
-									<option value="fallback_seo_draft" <?php selected( $settings['ai_provider'], 'fallback_seo_draft' ); ?>><?php esc_html_e( 'Bản nháp SEO H2/H3 (Fallback không cần API Key)', 'seo-web' ); ?></option>
-									<option value="openai" <?php selected( $settings['ai_provider'], 'openai' ); ?>>OpenAI (GPT)</option>
-									<option value="gemini" <?php selected( $settings['ai_provider'], 'gemini' ); ?>>Google Gemini</option>
-								</select>
-							</div>
-
-							<div class="seo-web-field-row">
-								<label for="seo_web_blog_ai_model"><?php esc_html_e( 'AI Model (tùy chọn)', 'seo-web' ); ?></label>
-								<input type="text" id="seo_web_blog_ai_model" name="ai_model" class="regular-text" placeholder="gpt-4o-mini / gemini-2.0-flash" value="<?php echo esc_attr( $settings['ai_model'] ); ?>" />
-							</div>
-
 							<div class="seo-web-field-row seo-web-field-row--full">
-								<label for="seo_web_blog_ai_key">
-									<?php esc_html_e( 'AI API Key', 'seo-web' ); ?>
-									<span id="seo-web-blog-ai-key-badge" class="seo-web-status-pill"<?php echo empty( $settings['has_ai_api_key'] ) ? ' hidden' : ''; ?>><?php esc_html_e( 'Đã lưu (ẩn vì bảo mật)', 'seo-web' ); ?></span>
-								</label>
-								<input type="password" id="seo_web_blog_ai_key" name="ai_api_key" class="regular-text" autocomplete="new-password" placeholder="<?php esc_attr_e( 'Nhập mới để cập nhật (để trống nếu giữ nguyên)', 'seo-web' ); ?>" value="" />
-								<label class="seo-web-inline-check" style="margin-top:6px;display:inline-flex;align-items:center;gap:6px;font-weight:400;">
-									<input type="checkbox" id="seo_web_blog_clear_ai_key" name="clear_ai_api_key" value="1" />
-									<?php esc_html_e( 'Xóa AI API Key đã lưu', 'seo-web' ); ?>
-								</label>
+								<label><?php esc_html_e( 'Cấu hình AI sinh nội dung (Cài đặt chung)', 'seo-web' ); ?></label>
+								<div class="seo-web-info-banner" style="margin:0;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+									<div>
+										<strong><?php esc_html_e( 'Trạng thái AI API Key:', 'seo-web' ); ?></strong>
+										<span id="seo-web-blog-ai-status-pill" class="seo-web-ap-chip <?php echo ! empty( $settings['has_ai_api_key'] ) ? 'seo-web-ap-chip--ok' : 'seo-web-ap-chip--warn'; ?>">
+											<?php echo ! empty( $settings['has_ai_api_key'] ) ? esc_html__( 'Đã cấu hình', 'seo-web' ) : esc_html__( 'Chưa cấu hình', 'seo-web' ); ?>
+										</span>
+										<span class="description" style="margin-left:8px;">
+											<?php esc_html_e( 'AI Provider:', 'seo-web' ); ?>
+											<code id="seo-web-blog-ai-provider-label"><?php echo esc_html( $settings['ai_provider'] ?? 'fallback_seo_draft' ); ?></code>
+										</span>
+									</div>
+									<?php if ( ! empty( $settings['global_settings_url'] ) ) : ?>
+										<a href="<?php echo esc_url( $settings['global_settings_url'] ); ?>" class="button button-secondary">
+											<?php esc_html_e( 'Mở Cài đặt chung để cấu hình AI →', 'seo-web' ); ?>
+										</a>
+									<?php endif; ?>
+								</div>
 							</div>
 
 							<div class="seo-web-field-row">
@@ -436,10 +466,6 @@ class SEO_Web_Blog_Module {
 					<form id="seo-web-blog-add-form" class="seo-web-card__body">
 						<div class="seo-web-metabox">
 							<div class="seo-web-field-row">
-								<label for="seo_web_bq_title"><?php esc_html_e( 'Tiêu đề dự kiến', 'seo-web' ); ?></label>
-								<input type="text" id="seo_web_bq_title" name="title" class="regular-text" required />
-							</div>
-							<div class="seo-web-field-row">
 								<label for="seo_web_bq_kw"><?php esc_html_e( 'Focus Keyword', 'seo-web' ); ?></label>
 								<input type="text" id="seo_web_bq_kw" name="focus_keyword" class="regular-text" />
 							</div>
@@ -447,37 +473,40 @@ class SEO_Web_Blog_Module {
 								<label for="seo_web_bq_sec"><?php esc_html_e( 'Nhóm từ khóa phụ', 'seo-web' ); ?></label>
 								<input type="text" id="seo_web_bq_sec" name="secondary_keywords" class="regular-text" />
 							</div>
-							<div class="seo-web-field-row">
-								<label for="seo_web_bq_intent"><?php esc_html_e( 'Search Intent', 'seo-web' ); ?></label>
-								<select id="seo_web_bq_intent" name="search_intent">
-									<option value="Informational"><?php esc_html_e( 'Thông tin (Informational)', 'seo-web' ); ?></option>
-									<option value="Commercial"><?php esc_html_e( 'Thương mại / So sánh (Commercial)', 'seo-web' ); ?></option>
-									<option value="Transactional"><?php esc_html_e( 'Đặt dịch vụ / Mua hàng (Transactional)', 'seo-web' ); ?></option>
-								</select>
-							</div>
-							<div class="seo-web-field-row">
+							<div class="seo-web-field-row seo-web-field-row--full">
 								<label for="seo_web_bq_cluster"><?php esc_html_e( 'Chủ đề / Content Cluster', 'seo-web' ); ?></label>
 								<input type="text" id="seo_web_bq_cluster" name="topic_cluster" class="regular-text" />
 							</div>
-							<div class="seo-web-field-row">
-								<label for="seo_web_bq_type"><?php esc_html_e( 'Loại nội dung', 'seo-web' ); ?></label>
-								<input type="text" id="seo_web_bq_type" name="content_type" class="regular-text" placeholder="<?php esc_attr_e( 'Blog Guide / Listicle / So sánh...', 'seo-web' ); ?>" />
+							<div class="seo-web-field-row seo-web-field-row--full">
+								<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+									<label for="seo_web_bq_title" style="margin:0;"><?php esc_html_e( 'Tiêu đề dự kiến (Chuẩn Meta Title SEO)', 'seo-web' ); ?></label>
+									<button type="button" class="button button-small" id="seo-web-bq-suggest-title-btn"><?php esc_html_e( 'Gợi ý Meta Title & Description', 'seo-web' ); ?></button>
+								</div>
+								<input type="text" id="seo_web_bq_title" name="title" class="large-text" required />
+								<div class="seo-web-bq-title-meta">
+									<span id="seo-web-bq-title-counter" class="seo-web-bq-title-counter">0 / 60 ký tự &bull; 0 / 580px</span>
+									<span id="seo-web-bq-title-warn" class="seo-web-bq-title-warn" hidden></span>
+								</div>
+								<div id="seo-web-bq-meta-suggestions" class="seo-web-bq-meta-suggestions" hidden></div>
 							</div>
-							<div class="seo-web-field-row">
-								<label for="seo_web_bq_lp"><?php esc_html_e( 'Landing Page liên quan (nếu có)', 'seo-web' ); ?></label>
-								<input type="url" id="seo_web_bq_lp" name="related_landing_page" class="regular-text" placeholder="https://..." />
+							<div class="seo-web-field-row seo-web-field-row--full">
+								<label for="seo_web_bq_meta_desc"><?php esc_html_e( 'Meta Description (Chuẩn SEO)', 'seo-web' ); ?></label>
+								<textarea id="seo_web_bq_meta_desc" name="meta_description" rows="2" class="large-text" placeholder="<?php esc_attr_e( 'Mô tả ngắn gọn chuẩn SEO (tối đa ~160 ký tự / ~920px), chứa Focus Keyword tự nhiên và lời kêu gọi nhấp chuột...', 'seo-web' ); ?>"></textarea>
+								<div class="seo-web-bq-title-meta">
+									<span id="seo-web-bq-desc-counter" class="seo-web-bq-title-counter">0 / 160 ký tự &bull; 0 / 920px</span>
+									<span id="seo-web-bq-desc-warn" class="seo-web-bq-title-warn" hidden></span>
+								</div>
 							</div>
-							<div class="seo-web-field-row">
-								<label for="seo_web_bq_sched"><?php esc_html_e( 'Thời gian dự kiến xuất bản', 'seo-web' ); ?></label>
-								<input type="date" id="seo_web_bq_sched" name="scheduled_at" />
-							</div>
-							<div class="seo-web-field-row">
-								<label for="seo_web_bq_prio"><?php esc_html_e( 'Mức độ ưu tiên', 'seo-web' ); ?></label>
-								<select id="seo_web_bq_prio" name="priority">
-									<option value="high"><?php esc_html_e( 'Cao', 'seo-web' ); ?></option>
-									<option value="medium" selected><?php esc_html_e( 'Trung bình', 'seo-web' ); ?></option>
-									<option value="low"><?php esc_html_e( 'Thấp', 'seo-web' ); ?></option>
-								</select>
+							<div class="seo-web-field-row seo-web-field-row--full">
+								<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+									<label for="seo_web_bq_cat_search" style="margin:0;"><?php esc_html_e( 'Chuyên mục (Categories) trên website đích', 'seo-web' ); ?></label>
+									<button type="button" class="button button-small" id="seo-web-bq-refresh-cats-btn"><?php esc_html_e( 'Làm mới danh mục', 'seo-web' ); ?></button>
+								</div>
+								<input type="search" id="seo_web_bq_cat_search" class="regular-text" style="margin-bottom:6px;" placeholder="<?php esc_attr_e( 'Tìm nhanh chuyên mục...', 'seo-web' ); ?>" />
+								<div id="seo-web-bq-cats-box" class="seo-web-bq-cats-box">
+									<p class="description"><?php esc_html_e( 'Đang tải danh sách chuyên mục...', 'seo-web' ); ?></p>
+								</div>
+								<div id="seo-web-bq-cats-status" class="description" style="margin-top:4px;"></div>
 							</div>
 							<div class="seo-web-field-row seo-web-field-row--full">
 								<label for="seo_web_bq_notes"><?php esc_html_e( 'Ghi chú biên tập', 'seo-web' ); ?></label>
@@ -506,9 +535,8 @@ class SEO_Web_Blog_Module {
 								<option value="wp_draft"><?php esc_html_e( 'Bản nháp WP', 'seo-web' ); ?></option>
 								<option value="published"><?php esc_html_e( 'Đã đăng', 'seo-web' ); ?></option>
 							</select>
-							<select id="seo-web-bq-sort">
-								<option value="priority"><?php esc_html_e( 'Sắp xếp: Ưu tiên', 'seo-web' ); ?></option>
-								<option value="scheduled"><?php esc_html_e( 'Sắp xếp: Ngày dự kiến', 'seo-web' ); ?></option>
+							<select id="seo-web-bq-filter-category">
+								<option value="all"><?php esc_html_e( 'Tất cả chuyên mục', 'seo-web' ); ?></option>
 							</select>
 						</div>
 					</div>

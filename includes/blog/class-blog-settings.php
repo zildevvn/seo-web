@@ -204,6 +204,61 @@ class SEO_Web_Blog_Settings {
 	}
 
 	/**
+	 * Resolve effective AI config from global Plugin Settings, with auto-migration from legacy per-web Blog settings.
+	 *
+	 * @param int $web_id Website post ID.
+	 * @return array { ai_provider: string, ai_model: string, ai_api_key: string, has_ai_api_key: bool }
+	 */
+	public function get_effective_ai_config( $web_id ) {
+		$global = class_exists( 'SEO_Web_Settings' )
+			? SEO_Web_Settings::get_ai_settings()
+			: array(
+				'ai_provider'    => 'fallback_seo_draft',
+				'ai_model'       => 'gpt-4o-mini',
+				'ai_api_key'     => '',
+				'has_ai_api_key' => false,
+			);
+
+		if ( ! empty( $global['has_ai_api_key'] ) ) {
+			return $global;
+		}
+
+		// Backward compatibility: fallback to legacy per-web AI API Key and auto-migrate to global settings.
+		$blog_settings = $this->get_settings( $web_id );
+		$legacy_enc    = (string) ( $blog_settings['ai_api_key_enc'] ?? '' );
+		$legacy_key    = trim( $this->decrypt_secret( $legacy_enc ) );
+		if ( '' !== $legacy_key && 1 !== preg_match( '/^\*+$/', $legacy_key ) ) {
+			$legacy_provider = (string) ( $blog_settings['ai_provider'] ?? 'fallback_seo_draft' );
+			$eff_provider    = ( 'fallback_seo_draft' !== $global['ai_provider'] ) ? $global['ai_provider'] : $legacy_provider;
+			$eff_model       = ! empty( $blog_settings['ai_model'] ) ? (string) $blog_settings['ai_model'] : $global['ai_model'];
+
+			if ( class_exists( 'SEO_Web_Settings' ) ) {
+				$raw_global = get_option( SEO_Web_Settings::OPTION_NAME, array() );
+				$raw_global = is_array( $raw_global ) ? $raw_global : array();
+				if ( empty( $raw_global['ai_api_key_enc'] ) ) {
+					$raw_global['ai_api_key_enc'] = SEO_Web_Settings::encrypt_secret( $legacy_key );
+					if ( empty( $raw_global['ai_provider'] ) || 'fallback_seo_draft' === $raw_global['ai_provider'] ) {
+						$raw_global['ai_provider'] = $eff_provider;
+					}
+					if ( empty( $raw_global['ai_model'] ) ) {
+						$raw_global['ai_model'] = $eff_model;
+					}
+					update_option( SEO_Web_Settings::OPTION_NAME, $raw_global, false );
+				}
+			}
+
+			return array(
+				'ai_provider'    => $eff_provider,
+				'ai_model'       => $eff_model,
+				'ai_api_key'     => $legacy_key,
+				'has_ai_api_key' => true,
+			);
+		}
+
+		return $global;
+	}
+
+	/**
 	 * Retrieve browser-safe settings (never returns raw encrypted secrets).
 	 *
 	 * @param int $web_id Website post ID.
@@ -211,8 +266,14 @@ class SEO_Web_Blog_Settings {
 	 */
 	public function get_safe_settings( $web_id ) {
 		$s                            = $this->get_settings( $web_id );
+		$ai_cfg                       = $this->get_effective_ai_config( $web_id );
 		$s['has_remote_app_password'] = ! empty( $s['remote_app_password_enc'] );
-		$s['has_ai_api_key']          = ! empty( $s['ai_api_key_enc'] );
+		$s['ai_provider']             = $ai_cfg['ai_provider'];
+		$s['ai_model']                = $ai_cfg['ai_model'];
+		$s['has_ai_api_key']          = ! empty( $ai_cfg['has_ai_api_key'] );
+		$s['global_settings_url']     = function_exists( 'admin_url' )
+			? admin_url( 'edit.php?post_type=' . SEO_Web_CPT_Web::POST_TYPE . '&page=seo-web-settings' )
+			: '';
 		unset( $s['remote_app_password_enc'], $s['ai_api_key_enc'] );
 		return $s;
 	}

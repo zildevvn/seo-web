@@ -31,9 +31,8 @@
 		const remotePassBadge = document.getElementById('seo-web-blog-remote-pass-badge');
 		const remotePassInput = document.getElementById('seo_web_blog_remote_pass');
 		const clearRemotePassCb = document.getElementById('seo_web_blog_clear_remote_pass');
-		const aiKeyBadge = document.getElementById('seo-web-blog-ai-key-badge');
-		const aiKeyInput = document.getElementById('seo_web_blog_ai_key');
-		const clearAiKeyCb = document.getElementById('seo_web_blog_clear_ai_key');
+		const aiStatusPill = document.getElementById('seo-web-blog-ai-status-pill');
+		const aiProviderLabel = document.getElementById('seo-web-blog-ai-provider-label');
 		const testConnBtn = document.getElementById('seo-web-blog-test-conn-btn');
 		const connNotice = document.getElementById('seo-web-blog-conn-notice');
 		const targetUrlEl = document.getElementById('seo-web-blog-target-url');
@@ -41,9 +40,24 @@
 		const targetErrEl = document.getElementById('seo-web-blog-target-err');
 		const bqSearch = document.getElementById('seo-web-bq-search');
 		const bqStatusFilter = document.getElementById('seo-web-bq-filter-status');
-		const bqSort = document.getElementById('seo-web-bq-sort');
+		const bqCatFilter = document.getElementById('seo-web-bq-filter-category');
+		const bqTitleInput = document.getElementById('seo_web_bq_title');
+		const bqKwInput = document.getElementById('seo_web_bq_kw');
+		const bqSecInput = document.getElementById('seo_web_bq_sec');
+		const bqClusterInput = document.getElementById('seo_web_bq_cluster');
+		const bqMetaDescInput = document.getElementById('seo_web_bq_meta_desc');
+		const bqSuggestTitleBtn = document.getElementById('seo-web-bq-suggest-title-btn');
+		const bqTitleCounter = document.getElementById('seo-web-bq-title-counter');
+		const bqTitleWarn = document.getElementById('seo-web-bq-title-warn');
+		const bqDescCounter = document.getElementById('seo-web-bq-desc-counter');
+		const bqDescWarn = document.getElementById('seo-web-bq-desc-warn');
+		const bqMetaSugWrap = document.getElementById('seo-web-bq-meta-suggestions');
+		const bqCatsBox = document.getElementById('seo-web-bq-cats-box');
+		const bqCatsStatus = document.getElementById('seo-web-bq-cats-status');
+		const bqCatSearch = document.getElementById('seo_web_bq_cat_search');
+		const bqRefreshCatsBtn = document.getElementById('seo-web-bq-refresh-cats-btn');
 
-		let blogData = { settings: {}, queue: [], suggestions: { has_seo_data: false, items: [] }, autoblog: [], autoblog_logs: [] };
+		let blogData = { settings: {}, queue: [], suggestions: { has_seo_data: false, items: [] }, autoblog: [], autoblog_logs: [], categories: [], categories_error: '' };
 		let blogLoaded = false;
 
 		const escapeHtml = (str) => {
@@ -124,9 +138,12 @@
 			if (remotePassBadge) remotePassBadge.hidden = !st.has_remote_app_password;
 			if (remotePassInput) remotePassInput.value = st.has_remote_app_password ? '************' : '';
 			if (clearRemotePassCb) clearRemotePassCb.checked = false;
-			if (aiKeyBadge) aiKeyBadge.hidden = !st.has_ai_api_key;
-			if (aiKeyInput) aiKeyInput.value = '';
-			if (clearAiKeyCb) clearAiKeyCb.checked = false;
+			if (aiStatusPill) {
+				aiStatusPill.textContent = st.has_ai_api_key ? 'Đã cấu hình' : 'Chưa cấu hình';
+				aiStatusPill.classList.toggle('seo-web-ap-chip--ok', !!st.has_ai_api_key);
+				aiStatusPill.classList.toggle('seo-web-ap-chip--warn', !st.has_ai_api_key);
+			}
+			if (aiProviderLabel) aiProviderLabel.textContent = st.ai_provider || 'fallback_seo_draft';
 		};
 
 		const appendCurrentAuthParams = (fd) => {
@@ -173,25 +190,253 @@
 			`;
 		};
 
+		const titleMeasureCanvas = document.createElement('canvas');
+		const measureTextPx = (text, font) => {
+			if (!text) return 0;
+			const ctx = titleMeasureCanvas.getContext('2d');
+			if (!ctx) return text.length * 9;
+			ctx.font = font || '20px Arial, sans-serif';
+			return Math.round(ctx.measureText(text).width);
+		};
+
+		const updateTitleCounter = () => {
+			if (!bqTitleInput || !bqTitleCounter) return;
+			const title = bqTitleInput.value || '';
+			const kw = bqKwInput ? bqKwInput.value.trim() : '';
+			const len = title.length;
+			const px = measureTextPx(title, '20px Arial, sans-serif');
+			const overLimit = len > 60 || px > 580;
+
+			bqTitleCounter.textContent = `${len} / 60 ký tự • ${px} / 580px`;
+			bqTitleCounter.classList.toggle('is-over', overLimit);
+
+			if (!bqTitleWarn) return;
+			const warnings = [];
+			if (len > 60) warnings.push('Vượt quá 60 ký tự.');
+			if (px > 580) warnings.push('Độ rộng vượt quá ~580px (có thể bị cắt trên Google).');
+			if (title.trim() && kw && !title.toLowerCase().includes(kw.toLowerCase())) {
+				warnings.push('Tiêu đề chưa chứa Focus Keyword.');
+			}
+			if (warnings.length) {
+				bqTitleWarn.textContent = warnings.join(' ');
+				bqTitleWarn.hidden = false;
+			} else {
+				bqTitleWarn.textContent = '';
+				bqTitleWarn.hidden = true;
+			}
+		};
+
+		const updateDescCounter = () => {
+			if (!bqMetaDescInput || !bqDescCounter) return;
+			const desc = bqMetaDescInput.value || '';
+			const kw = bqKwInput ? bqKwInput.value.trim() : '';
+			const len = desc.length;
+			const px = measureTextPx(desc, '14px Arial, sans-serif');
+			const overLimit = len > 160 || px > 920;
+
+			bqDescCounter.textContent = `${len} / 160 ký tự • ${px} / 920px`;
+			bqDescCounter.classList.toggle('is-over', overLimit);
+
+			if (!bqDescWarn) return;
+			const warnings = [];
+			if (len > 160) warnings.push('Vượt quá 160 ký tự.');
+			if (px > 920) warnings.push('Độ rộng vượt quá ~920px.');
+			if (desc.trim() && kw && !desc.toLowerCase().includes(kw.toLowerCase())) {
+				warnings.push('Meta Description chưa chứa Focus Keyword.');
+			}
+			if (warnings.length) {
+				bqDescWarn.textContent = warnings.join(' ');
+				bqDescWarn.hidden = false;
+			} else {
+				bqDescWarn.textContent = '';
+				bqDescWarn.hidden = true;
+			}
+		};
+
+		if (bqTitleInput) bqTitleInput.addEventListener('input', updateTitleCounter);
+		if (bqMetaDescInput) bqMetaDescInput.addEventListener('input', updateDescCounter);
+		if (bqKwInput) {
+			bqKwInput.addEventListener('input', function () {
+				updateTitleCounter();
+				updateDescCounter();
+			});
+		}
+
+		let currentMetaSuggestions = [];
+		if (bqSuggestTitleBtn && bqTitleInput) {
+			bqSuggestTitleBtn.addEventListener('click', function () {
+				const kw = bqKwInput ? bqKwInput.value.trim() : '';
+				if (!kw) {
+					showNotice(queueNotice, 'Vui lòng nhập Focus Keyword trước khi gợi ý Meta Title & Description.', 'error');
+					if (bqKwInput) bqKwInput.focus();
+					return;
+				}
+				const fd = new FormData();
+				fd.append('action', 'seo_web_blog_suggest_meta');
+				fd.append('nonce', config.nonce || '');
+				fd.append('web_id', webId);
+				fd.append('focus_keyword', kw);
+				fd.append('secondary_keywords', bqSecInput ? bqSecInput.value.trim() : '');
+				fd.append('topic_cluster', bqClusterInput ? bqClusterInput.value.trim() : '');
+
+				bqSuggestTitleBtn.disabled = true;
+				const orig = bqSuggestTitleBtn.textContent;
+				bqSuggestTitleBtn.textContent = 'Đang phân tích & gợi ý...';
+
+				fetch(config.ajaxUrl || '', { method: 'POST', credentials: 'same-origin', body: fd })
+					.then((r) => r.json())
+					.then((res) => {
+						if (!res || !res.success || !res.data || !Array.isArray(res.data.suggestions)) {
+							showNotice(queueNotice, (res && res.data && res.data.message) || 'Không thể tạo gợi ý Meta SEO.', 'error');
+							return;
+						}
+						currentMetaSuggestions = res.data.suggestions;
+						const sources = Array.isArray(res.data.sources) ? res.data.sources : [];
+						const modeLabel = res.data.mode === 'ai' ? 'AI + Dữ liệu SEO' : 'Quy tắc thông minh + Dữ liệu SEO';
+						if (bqMetaSugWrap) {
+							bqMetaSugWrap.innerHTML = `
+								<div class="seo-web-bq-meta-sug-head">
+									<strong>Đề xuất (${escapeHtml(modeLabel)}):</strong>
+									<div class="description">${sources.map((s) => `&bull; ${escapeHtml(s)}`).join('<br>')}</div>
+								</div>
+								<div class="seo-web-bq-meta-sug-list">
+									${currentMetaSuggestions.map((s, idx) => `
+										<div class="seo-web-bq-meta-sug-item">
+											<div>
+												<span class="seo-web-ap-chip seo-web-ap-chip--ok">${escapeHtml(s.angle || 'SEO')}</span>
+												<strong>${escapeHtml(s.title)}</strong>
+												<div class="description">${escapeHtml(s.meta_description)}</div>
+											</div>
+											<button type="button" class="button button-small seo-web-bq-apply-meta-btn" data-meta-idx="${idx}">Áp dụng</button>
+										</div>
+									`).join('')}
+								</div>
+							`;
+							bqMetaSugWrap.hidden = false;
+						}
+					})
+					.catch(() => showNotice(queueNotice, 'Lỗi kết nối khi tạo gợi ý Meta SEO.', 'error'))
+					.finally(() => {
+						bqSuggestTitleBtn.disabled = false;
+						bqSuggestTitleBtn.textContent = orig;
+					});
+			});
+		}
+		if (bqMetaSugWrap) {
+			bqMetaSugWrap.addEventListener('click', function (e) {
+				const applyBtn = e.target.closest('.seo-web-bq-apply-meta-btn');
+				if (!applyBtn) return;
+				const idx = Number(applyBtn.getAttribute('data-meta-idx'));
+				const picked = currentMetaSuggestions[idx];
+				if (!picked) return;
+				if (bqTitleInput) bqTitleInput.value = picked.title || '';
+				if (bqMetaDescInput) bqMetaDescInput.value = picked.meta_description || '';
+				updateTitleCounter();
+				updateDescCounter();
+			});
+		}
+		updateTitleCounter();
+		updateDescCounter();
+
+		const getSelectedCatIds = () => {
+			if (!bqCatsBox) return [];
+			return Array.from(bqCatsBox.querySelectorAll('input[name="category_ids[]"]:checked')).map((el) => String(el.value));
+		};
+
+		const renderCategoriesPicker = (preserveIds) => {
+			const cats = Array.isArray(blogData.categories) ? blogData.categories : [];
+			const selected = Array.isArray(preserveIds) ? preserveIds.map(String) : getSelectedCatIds();
+			const searchQ = bqCatSearch ? bqCatSearch.value.trim().toLowerCase() : '';
+
+			if (bqCatFilter) {
+				const prevFilter = bqCatFilter.value || 'all';
+				const opts = [
+					'<option value="all">Tất cả chuyên mục</option>',
+					'<option value="none">Chưa chọn chuyên mục</option>',
+				];
+				const seen = {};
+				cats.forEach((c) => {
+					const cid = String(c.id);
+					seen[cid] = true;
+					opts.push(`<option value="${escapeHtml(cid)}">${escapeHtml(c.label_path || c.name)}</option>`);
+				});
+				(Array.isArray(blogData.queue) ? blogData.queue : []).forEach((it) => {
+					const cids = Array.isArray(it.category_ids) ? it.category_ids : [];
+					const cnames = Array.isArray(it.category_names) ? it.category_names : [];
+					cids.forEach((cid, idx) => {
+						const k = String(cid);
+						if (!seen[k]) {
+							seen[k] = true;
+							opts.push(`<option value="${escapeHtml(k)}">${escapeHtml(cnames[idx] || ('Category #' + k))}</option>`);
+						}
+					});
+				});
+				bqCatFilter.innerHTML = opts.join('');
+				if (Array.from(bqCatFilter.options).some((o) => o.value === prevFilter)) {
+					bqCatFilter.value = prevFilter;
+				}
+			}
+
+			if (!bqCatsBox) return;
+
+			if (!cats.length) {
+				const err = blogData.categories_error
+					? `<span style="color:#b32d2e;">${escapeHtml(blogData.categories_error)}</span>`
+					: 'Chưa có danh mục nào (hoặc bấm "Làm mới danh mục" sau khi cấu hình kết nối).';
+				bqCatsBox.innerHTML = `<p class="description">${err}</p>`;
+				if (bqCatsStatus) bqCatsStatus.textContent = '';
+				return;
+			}
+
+			const filtered = searchQ
+				? cats.filter((c) => (c.label_path || c.name || '').toLowerCase().includes(searchQ))
+				: cats;
+
+			if (!filtered.length) {
+				bqCatsBox.innerHTML = '<p class="description">Không tìm thấy chuyên mục phù hợp.</p>';
+				return;
+			}
+
+			bqCatsBox.innerHTML = filtered.map((c) => {
+				const cid = String(c.id);
+				const checked = selected.includes(cid) ? 'checked' : '';
+				const depth = Number(c.depth || 0);
+				const padLeft = depth * 18;
+				return `
+					<label class="seo-web-bq-cat-item" style="padding-left:${padLeft}px;">
+						<input type="checkbox" name="category_ids[]" value="${escapeHtml(cid)}" ${checked} />
+						<span>${escapeHtml(c.label_path || c.name)}</span>
+						<span class="description">(${formatInt(c.count || 0)})</span>
+					</label>
+				`;
+			}).join('');
+
+			if (bqCatsStatus) {
+				bqCatsStatus.textContent = `Đã tải ${cats.length} chuyên mục từ website đích (lưu cache để mở trang nhanh).`;
+			}
+		};
+
 		const renderQueueList = () => {
 			if (!queueListWrap) return;
 			let list = Array.isArray(blogData.queue) ? blogData.queue.slice() : [];
 			if (queueBadge) queueBadge.textContent = String(list.length);
 
 			const stVal = bqStatusFilter ? bqStatusFilter.value : 'all';
+			const catVal = bqCatFilter ? bqCatFilter.value : 'all';
 			const searchVal = bqSearch ? bqSearch.value.trim().toLowerCase() : '';
-			const sortVal = bqSort ? bqSort.value : 'priority';
 
 			if (stVal !== 'all') list = list.filter((it) => it.status === stVal);
+			if (catVal === 'none') {
+				list = list.filter((it) => !Array.isArray(it.category_ids) || !it.category_ids.length);
+			} else if (catVal !== 'all') {
+				list = list.filter((it) => Array.isArray(it.category_ids) && it.category_ids.map(String).includes(String(catVal)));
+			}
 			if (searchVal) {
 				list = list.filter((it) =>
 					(it.title || '').toLowerCase().includes(searchVal)
 					|| (it.focus_keyword || '').toLowerCase().includes(searchVal)
 					|| (it.topic_cluster || '').toLowerCase().includes(searchVal)
 				);
-			}
-			if (sortVal === 'scheduled') {
-				list.sort((a, b) => (a.scheduled_at || '9999-99-99').localeCompare(b.scheduled_at || '9999-99-99'));
 			}
 
 			if (!list.length) {
@@ -212,9 +457,7 @@
 						<thead>
 							<tr>
 								<th>Tiêu đề &amp; Focus Keyword</th>
-								<th>Intent / Cluster</th>
-								<th>Ưu tiên</th>
-								<th>Ngày dự kiến</th>
+								<th>Chuyên mục (Categories)</th>
 								<th>Trạng thái</th>
 								<th>Thao tác</th>
 							</tr>
@@ -228,16 +471,22 @@
 								const pushBtn = (it.status === 'idea' || it.status === 'writing')
 									? `<button type="button" class="button button-small button-primary seo-web-bq-push-btn" data-bq-id="${escapeHtml(it.id)}">Tạo &amp; Đẩy bài ngay</button>`
 									: '';
+								const catNames = Array.isArray(it.category_names) && it.category_names.length
+									? it.category_names
+									: (Array.isArray(it.category_ids) && it.category_ids.length ? it.category_ids.map((id) => '#' + id) : []);
+								const catCell = catNames.length
+									? catNames.map((n) => `<span class="seo-web-ap-chip seo-web-ap-chip--ok">${escapeHtml(n)}</span>`).join(' ')
+									: '<span class="description">Mặc định WP</span>';
 								return `
 									<tr data-bq-id="${escapeHtml(it.id)}">
 										<td>
 											<strong>${escapeHtml(it.title)}</strong>
 											${it.focus_keyword ? `<div><code>${escapeHtml(it.focus_keyword)}</code></div>` : ''}
+											${it.meta_description ? `<div class="description">Meta Desc: ${escapeHtml(it.meta_description)}</div>` : ''}
+											${it.topic_cluster ? `<div class="description">Cluster: ${escapeHtml(it.topic_cluster)}</div>` : ''}
 											${it.notes ? `<div class="description">${escapeHtml(it.notes)}</div>` : ''}
 										</td>
-										<td>${escapeHtml(it.search_intent || '—')}${it.topic_cluster ? `<div class="description">${escapeHtml(it.topic_cluster)}</div>` : ''}</td>
-										<td><span class="seo-web-ap-badge seo-web-ap-badge--priority-${escapeHtml(it.priority)}">${escapeHtml(it.priority)}</span></td>
-										<td>${escapeHtml(it.scheduled_at || '—')}</td>
+										<td>${catCell}</td>
 										<td><select class="seo-web-bq-status-sel" data-bq-id="${escapeHtml(it.id)}">${opts}</select></td>
 										<td>
 											<div class="seo-web-ap-card__controls">
@@ -383,6 +632,7 @@
 						blogData = res.data;
 						syncSettingsUI();
 						renderBlogOverview();
+						renderCategoriesPicker();
 						renderQueueList();
 						renderSuggestions();
 						renderAutoblog();
@@ -434,6 +684,7 @@
 				fd.append('action', 'seo_web_blog_queue_add');
 				fd.append('nonce', config.nonce || '');
 				fd.append('web_id', webId);
+				appendCurrentAuthParams(fd);
 
 				const btn = document.getElementById('seo-web-blog-add-btn');
 				if (btn) btn.disabled = true;
@@ -444,6 +695,12 @@
 						if (res && res.success && res.data && res.data.item) {
 							blogData.queue.unshift(res.data.item);
 							addForm.reset();
+							updateTitleCounter();
+							updateDescCounter();
+							if (bqMetaSugWrap) {
+								bqMetaSugWrap.innerHTML = '';
+								bqMetaSugWrap.hidden = true;
+							}
 							renderQueueList();
 							renderBlogOverview();
 							showNotice(queueNotice, res.data.message || 'Đã thêm vào Queue.', 'success');
@@ -457,23 +714,41 @@
 
 		if (bqSearch) bqSearch.addEventListener('input', renderQueueList);
 		if (bqStatusFilter) bqStatusFilter.addEventListener('change', renderQueueList);
-		if (bqSort) bqSort.addEventListener('change', () => {
-			if (!webId || webId === '0') return;
-			const fd = new FormData();
-			fd.append('action', 'seo_web_blog_queue_list');
-			fd.append('nonce', config.nonce || '');
-			fd.append('web_id', webId);
-			fd.append('sort', bqSort.value);
-			fetch(config.ajaxUrl || '', { method: 'POST', credentials: 'same-origin', body: fd })
-				.then((r) => r.json())
-				.then((res) => {
-					if (res && res.success && res.data) {
-						blogData.queue = res.data.items || [];
-						renderQueueList();
-					}
-				});
-		});
-
+		if (bqCatFilter) bqCatFilter.addEventListener('change', renderQueueList);
+		if (bqCatSearch) bqCatSearch.addEventListener('input', () => renderCategoriesPicker());
+		if (bqRefreshCatsBtn) {
+			bqRefreshCatsBtn.addEventListener('click', function () {
+				const selected = getSelectedCatIds();
+				const fd = new FormData();
+				fd.append('action', 'seo_web_blog_get_categories');
+				fd.append('nonce', config.nonce || '');
+				fd.append('web_id', webId);
+				fd.append('force_refresh', '1');
+				appendCurrentAuthParams(fd);
+				bqRefreshCatsBtn.disabled = true;
+				const orig = bqRefreshCatsBtn.textContent;
+				bqRefreshCatsBtn.textContent = 'Đang làm mới...';
+				fetch(config.ajaxUrl || '', { method: 'POST', credentials: 'same-origin', body: fd })
+					.then((r) => r.json())
+					.then((res) => {
+						if (res && res.success && res.data) {
+							blogData.categories = res.data.categories || [];
+							blogData.categories_error = '';
+							renderCategoriesPicker(selected);
+							showNotice(queueNotice, res.data.message || 'Đã làm mới danh mục.', 'success');
+						} else {
+							blogData.categories_error = (res && res.data && res.data.message) || 'Không thể tải danh mục.';
+							renderCategoriesPicker(selected);
+							showNotice(queueNotice, blogData.categories_error, 'error');
+						}
+					})
+					.catch(() => showNotice(queueNotice, 'Lỗi kết nối khi làm mới danh mục.', 'error'))
+					.finally(() => {
+						bqRefreshCatsBtn.disabled = false;
+						bqRefreshCatsBtn.textContent = orig;
+					});
+			});
+		}
 		if (queueListWrap) {
 			queueListWrap.addEventListener('change', function (e) {
 				const sel = e.target.closest('.seo-web-bq-status-sel');
@@ -517,6 +792,7 @@
 								loadBlogData();
 							} else {
 								showNotice(queueNotice, (res && res.data && res.data.message) || 'Đẩy bài thất bại.', 'error');
+								loadBlogData();
 							}
 						})
 						.catch(() => {
@@ -569,6 +845,7 @@
 				fd.append('related_landing_page', sugItem.url || '');
 				fd.append('notes', sugItem.reason || '');
 				fd.append('priority', sugItem.priority || 'medium');
+				appendCurrentAuthParams(fd);
 
 				addSugBtn.disabled = true;
 				fetch(config.ajaxUrl || '', { method: 'POST', credentials: 'same-origin', body: fd })
@@ -628,6 +905,7 @@
 							loadBlogData();
 						} else {
 							showNotice(runTestNotice, (res && res.data && res.data.message) || 'Chạy thử thất bại.', 'error');
+							loadBlogData();
 						}
 					})
 					.catch(() => showNotice(runTestNotice, 'Lỗi kết nối khi chạy thử Auto-Blog.', 'error'))

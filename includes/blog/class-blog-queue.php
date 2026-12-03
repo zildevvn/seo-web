@@ -20,7 +20,7 @@ class SEO_Web_Blog_Queue {
 	 * @var string
 	 */
 	const DB_VERSION_OPTION = 'seo_web_blog_queue_db_version';
-	const DB_VERSION        = '1.0.0';
+	const DB_VERSION        = '1.2.0';
 
 	/**
 	 * Allowed queue statuses.
@@ -74,6 +74,9 @@ class SEO_Web_Blog_Queue {
 			scheduled_at varchar(32) NOT NULL DEFAULT '',
 			wp_post_id bigint(20) unsigned NOT NULL DEFAULT 0,
 			wp_post_url text NOT NULL,
+			category_ids text NOT NULL,
+			category_names text NOT NULL,
+			meta_description text NOT NULL,
 			created_at datetime NOT NULL,
 			updated_at datetime NOT NULL,
 			PRIMARY KEY  (id),
@@ -100,13 +103,62 @@ class SEO_Web_Blog_Queue {
 	}
 
 	/**
-	 * Constructor.
+	 * Dual-mode publisher (used for destination slug checks).
+	 *
+	 * @var SEO_Web_Blog_Publisher|null
 	 */
-	public function __construct() {
+	private $publisher;
+
+	/**
+	 * Constructor.
+	 *
+	 * @param SEO_Web_Blog_Publisher|null $publisher Publisher instance.
+	 */
+	public function __construct( SEO_Web_Blog_Publisher $publisher = null ) {
+		$this->publisher = $publisher;
+
 		add_action( 'wp_ajax_seo_web_blog_queue_list', array( $this, 'ajax_list' ) );
 		add_action( 'wp_ajax_seo_web_blog_queue_add', array( $this, 'ajax_add' ) );
 		add_action( 'wp_ajax_seo_web_blog_queue_update', array( $this, 'ajax_update' ) );
 		add_action( 'wp_ajax_seo_web_blog_queue_delete', array( $this, 'ajax_delete' ) );
+	}
+
+	/**
+	 * Check if an item with the same normalized slug already exists in this website's Blog Queue.
+	 *
+	 * @param int    $web_id        Website ID.
+	 * @param string $slug_or_title Raw slug or title.
+	 * @return array|null Matching row summary (id, title, status, slug) or null.
+	 */
+	public function find_duplicate_slug_in_queue( $web_id, $slug_or_title ) {
+		global $wpdb;
+
+		$target_slug = sanitize_title( (string) $slug_or_title );
+		if ( '' === $target_slug ) {
+			return null;
+		}
+
+		$this->maybe_install_table();
+		$table = self::get_table_name();
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+		$rows = $wpdb->get_results(
+			$wpdb->prepare( "SELECT id, title, status FROM {$table} WHERE web_id = %d", intval( $web_id ) ),
+			ARRAY_A
+		);
+
+		if ( ! is_array( $rows ) ) {
+			return null;
+		}
+
+		foreach ( $rows as $row ) {
+			if ( sanitize_title( (string) ( $row['title'] ?? '' ) ) === $target_slug ) {
+				$row['slug'] = $target_slug;
+				return $row;
+			}
+		}
+
+		return null;
 	}
 
 	/**
@@ -220,9 +272,31 @@ class SEO_Web_Blog_Queue {
 			return new WP_Error( 'duplicate_queue_item', __( 'Chủ đề / Focus Keyword này đã tồn tại trong Blog Queue của website.', 'seo-web' ) );
 		}
 
+		$dup_slug = $this->find_duplicate_slug_in_queue( $web_id, ! empty( $data['slug'] ) ? $data['slug'] : $title );
+		if ( $dup_slug ) {
+			return new WP_Error(
+				'duplicate_queue_slug',
+				sprintf(
+					__( 'Bài viết có slug "%1$s" đã tồn tại trong Blog Queue ("%2$s" — trạng thái: %3$s).', 'seo-web' ),
+					$dup_slug['slug'],
+					$dup_slug['title'],
+					$dup_slug['status']
+				)
+			);
+		}
+
 		$priority = in_array( $data['priority'] ?? '', self::ALLOWED_PRIORITIES, true ) ? $data['priority'] : 'medium';
 		$status   = in_array( $data['status'] ?? '', self::ALLOWED_STATUSES, true ) ? $data['status'] : 'idea';
 		$now      = current_time( 'mysql' );
+
+		$cat_ids = array();
+		if ( ! empty( $data['category_ids'] ) && is_array( $data['category_ids'] ) ) {
+			$cat_ids = array_values( array_unique( array_filter( array_map( 'intval', $data['category_ids'] ) ) ) );
+		}
+		$cat_names = array();
+		if ( ! empty( $data['category_names'] ) && is_array( $data['category_names'] ) ) {
+			$cat_names = array_values( array_filter( array_map( 'sanitize_text_field', $data['category_names'] ) ) );
+		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
 		$wpdb->insert(
@@ -235,7 +309,7 @@ class SEO_Web_Blog_Queue {
 				'secondary_keywords'   => sanitize_textarea_field( $data['secondary_keywords'] ?? '' ),
 				'search_intent'        => sanitize_text_field( $data['search_intent'] ?? '' ),
 				'topic_cluster'        => sanitize_text_field( $data['topic_cluster'] ?? '' ),
-				'content_type'         => sanitize_text_field( $data['content_type'] ?? '' ),
+				'content_type'         => ! empty( $data['content_type'] ) ? sanitize_text_field( $data['content_type'] ) : 'blog',
 				'related_landing_page' => esc_url_raw( $data['related_landing_page'] ?? '' ),
 				'notes'                => sanitize_textarea_field( $data['notes'] ?? '' ),
 				'priority'             => $priority,
@@ -243,10 +317,13 @@ class SEO_Web_Blog_Queue {
 				'scheduled_at'         => sanitize_text_field( $data['scheduled_at'] ?? '' ),
 				'wp_post_id'           => max( 0, intval( $data['wp_post_id'] ?? 0 ) ),
 				'wp_post_url'          => esc_url_raw( $data['wp_post_url'] ?? '' ),
+				'category_ids'         => wp_json_encode( $cat_ids ),
+				'category_names'       => wp_json_encode( $cat_names ),
+				'meta_description'     => sanitize_textarea_field( $data['meta_description'] ?? '' ),
 				'created_at'           => $now,
 				'updated_at'           => $now,
 			),
-			array( '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%s', '%s', '%s' )
+			array( '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s' )
 		);
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
@@ -319,6 +396,20 @@ class SEO_Web_Blog_Queue {
 			$update['wp_post_url'] = esc_url_raw( (string) $data['wp_post_url'] );
 			$formats[]             = '%s';
 		}
+		if ( array_key_exists( 'category_ids', $data ) && is_array( $data['category_ids'] ) ) {
+			$cids                   = array_values( array_unique( array_filter( array_map( 'intval', $data['category_ids'] ) ) ) );
+			$update['category_ids'] = wp_json_encode( $cids );
+			$formats[]              = '%s';
+		}
+		if ( array_key_exists( 'category_names', $data ) && is_array( $data['category_names'] ) ) {
+			$cnames                   = array_values( array_filter( array_map( 'sanitize_text_field', $data['category_names'] ) ) );
+			$update['category_names'] = wp_json_encode( $cnames );
+			$formats[]                = '%s';
+		}
+		if ( array_key_exists( 'meta_description', $data ) ) {
+			$update['meta_description'] = sanitize_textarea_field( (string) $data['meta_description'] );
+			$formats[]                  = '%s';
+		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->update( $table, $update, array( 'id' => $item_id ), $formats, array( '%d' ) );
@@ -356,6 +447,8 @@ class SEO_Web_Blog_Queue {
 	private function format_row( array $row ) {
 		$wp_post_id = (int) ( $row['wp_post_id'] ?? 0 );
 		$edit_url   = ( $wp_post_id > 0 && function_exists( 'get_edit_post_link' ) ) ? (string) get_edit_post_link( $wp_post_id, 'raw' ) : '';
+		$cat_ids    = ! empty( $row['category_ids'] ) ? json_decode( (string) $row['category_ids'], true ) : array();
+		$cat_names  = ! empty( $row['category_names'] ) ? json_decode( (string) $row['category_names'], true ) : array();
 
 		return array(
 			'id'                   => (int) $row['id'],
@@ -375,6 +468,9 @@ class SEO_Web_Blog_Queue {
 			'wp_post_id'           => $wp_post_id,
 			'wp_post_url'          => (string) $row['wp_post_url'],
 			'wp_edit_url'          => $edit_url,
+			'category_ids'         => is_array( $cat_ids ) ? array_values( array_map( 'intval', $cat_ids ) ) : array(),
+			'category_names'       => is_array( $cat_names ) ? array_values( array_map( 'sanitize_text_field', $cat_names ) ) : array(),
+			'meta_description'     => (string) ( $row['meta_description'] ?? '' ),
 			'created_at'           => (string) $row['created_at'],
 			'updated_at'           => (string) $row['updated_at'],
 		);
@@ -413,7 +509,66 @@ class SEO_Web_Blog_Queue {
 		if ( ! $web_id || SEO_Web_CPT_Web::POST_TYPE !== get_post_type( $web_id ) ) {
 			wp_send_json_error( array( 'message' => __( 'Website được chọn không hợp lệ.', 'seo-web' ) ) );
 		}
-		$result = $this->add_item( $web_id, wp_unslash( $_POST ) );
+
+		$raw_data      = wp_unslash( $_POST );
+		$title         = sanitize_text_field( trim( (string) ( $raw_data['title'] ?? '' ) ) );
+		$focus_keyword = sanitize_text_field( trim( (string) ( $raw_data['focus_keyword'] ?? '' ) ) );
+		$slug_source   = ! empty( $raw_data['slug'] ) ? (string) $raw_data['slug'] : ( '' !== $title ? $title : $focus_keyword );
+
+		$dup_queue = $this->find_duplicate_slug_in_queue( $web_id, $slug_source );
+		if ( $dup_queue ) {
+			wp_send_json_error(
+				array(
+					'message' => sprintf(
+						__( 'Cảnh báo trùng lặp: Slug "%1$s" đã có trong Blog Queue ("%2$s" — trạng thái: %3$s).', 'seo-web' ),
+						$dup_queue['slug'],
+						$dup_queue['title'],
+						$dup_queue['status']
+					),
+				)
+			);
+		}
+
+		$publisher  = $this->publisher ? $this->publisher : new SEO_Web_Blog_Publisher();
+		$slug_check = $publisher->check_post_slug_exists( $web_id, $slug_source, $raw_data );
+		if ( is_wp_error( $slug_check ) ) {
+			wp_send_json_error( array( 'message' => $slug_check->get_error_message() ) );
+		}
+		if ( ! empty( $slug_check['exists'] ) ) {
+			$ref_link = ! empty( $slug_check['edit_link'] ) ? $slug_check['edit_link'] : ( $slug_check['permalink'] ?? '' );
+			wp_send_json_error(
+				array(
+					'existing' => $slug_check,
+					'message'  => sprintf(
+						__( 'Cảnh báo trùng lặp: Bài viết có slug "%1$s" đã tồn tại trên website đích (Post #%2$d — trạng thái: %3$s%4$s).', 'seo-web' ),
+						$slug_check['slug'],
+						intval( $slug_check['post_id'] ?? 0 ),
+						$slug_check['status'] ?? 'publish',
+						'' !== $ref_link ? ' — Link: ' . $ref_link : ''
+					),
+				)
+			);
+		}
+
+		if ( ! empty( $raw_data['category_ids'] ) && is_array( $raw_data['category_ids'] ) && empty( $raw_data['category_names'] ) ) {
+			$selected_ids = array_values( array_unique( array_filter( array_map( 'intval', $raw_data['category_ids'] ) ) ) );
+			$site_cats    = $publisher->get_site_categories( $web_id, false, $raw_data );
+			if ( ! is_wp_error( $site_cats ) && is_array( $site_cats ) ) {
+				$name_map = array();
+				foreach ( $site_cats as $sc ) {
+					$name_map[ (int) $sc['id'] ] = (string) ( $sc['label_path'] ?? $sc['name'] );
+				}
+				$resolved_names = array();
+				foreach ( $selected_ids as $sid ) {
+					if ( isset( $name_map[ $sid ] ) ) {
+						$resolved_names[] = $name_map[ $sid ];
+					}
+				}
+				$raw_data['category_names'] = $resolved_names;
+			}
+		}
+
+		$result = $this->add_item( $web_id, $raw_data );
 		if ( is_wp_error( $result ) ) {
 			wp_send_json_error( array( 'message' => $result->get_error_message() ) );
 		}
