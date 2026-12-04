@@ -216,6 +216,27 @@
 				formData.append('property_id', ga4Input.value.trim());
 			}
 		});
+		bindConnectionTest('seo-web-test-ai-btn', 'seo-web-ai-result', 'seo_web_test_ai_connection', (formData) => {
+			const provEl = document.getElementById('seo_web_settings_ai_provider');
+			const modelEl = document.getElementById('seo_web_settings_ai_model');
+			const keyEl = document.getElementById('seo_web_settings_ai_key');
+			if (provEl) formData.append('ai_provider', provEl.value);
+			if (modelEl) formData.append('ai_model', modelEl.value.trim());
+			if (keyEl) formData.append('ai_api_key', keyEl.value.trim());
+		});
+
+		const aiProviderEl = document.getElementById('seo_web_settings_ai_provider');
+		const aiModelEl = document.getElementById('seo_web_settings_ai_model');
+		if (aiProviderEl && aiModelEl) {
+			aiProviderEl.addEventListener('change', () => {
+				const cur = aiModelEl.value.trim();
+				if (aiProviderEl.value === 'gemini' && (!cur || cur === 'gpt-4o-mini' || cur.toLowerCase().includes('gpt'))) {
+					aiModelEl.value = 'gemini-3.5-flash-lite';
+				} else if (aiProviderEl.value === 'openai' && (!cur || cur.toLowerCase().includes('gemini'))) {
+					aiModelEl.value = 'gpt-4o-mini';
+				}
+			});
+		}
 	});
 })();
 
@@ -1884,6 +1905,17 @@
 						.join('');
 
 					const priorityText = priorityLabels[task.priority] || task.priority;
+					const urlTargets = structured.targets.filter((t) => /^https?:\/\//i.test(String(t)));
+					const auditControlHtml = urlTargets.length
+						? `<div class="seo-web-ap-audit-bar" style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+								${urlTargets.length > 1
+									? `<select class="seo-web-ap-audit-url-select" data-task-id="${escapeHtml(task.id)}">${urlTargets.map((u) => `<option value="${escapeHtml(u)}">${escapeHtml(u)}</option>`).join('')}</select>`
+									: `<input type="hidden" class="seo-web-ap-audit-url-select" data-task-id="${escapeHtml(task.id)}" value="${escapeHtml(urlTargets[0])}" />`
+								}
+								<button type="button" class="button button-primary seo-web-ap-ai-audit-btn" data-task-id="${escapeHtml(task.id)}">Phân tích Micro-Audit AI (4 khối)</button>
+							</div>
+							<div class="seo-web-ap-ai-audit-box" id="seo-web-ap-ai-audit-${escapeHtml(task.id)}" style="margin-top:10px;padding:12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;" hidden></div>`
+						: '';
 
 					return `
 						<article class="seo-web-card seo-web-ap-card seo-web-ap-card--${escapeHtml(task.priority)} seo-web-ap-card--${escapeHtml(task.status)}" data-task-id="${escapeHtml(task.id)}">
@@ -1912,6 +1944,7 @@
 								${targetsHtml}
 								${liveChecksHtml}
 								${stepsHtml}
+								${auditControlHtml}
 								${impactHtml}
 
 								<div class="seo-web-ap-footer">
@@ -2042,6 +2075,60 @@
 					const taskId = historyBtn.getAttribute('data-task-id');
 					const box = document.getElementById(`seo-web-ap-history-${taskId}`);
 					if (box) box.hidden = !box.hidden;
+					return;
+				}
+
+				const auditBtn = e.target.closest('.seo-web-ap-ai-audit-btn');
+				if (auditBtn) {
+					const taskId = auditBtn.getAttribute('data-task-id');
+					const urlEl = apList.querySelector(`.seo-web-ap-audit-url-select[data-task-id="${taskId}"]`);
+					const targetUrl = urlEl ? urlEl.value.trim() : '';
+					const box = document.getElementById(`seo-web-ap-ai-audit-${taskId}`);
+					if (!targetUrl || !box) return;
+
+					const webSelect = document.getElementById('seo-web-selector');
+					const webId = webSelect ? webSelect.value : '0';
+					const fd = new FormData();
+					fd.append('action', 'seo_web_action_plan_ai_audit');
+					fd.append('nonce', config.nonce || '');
+					fd.append('web_id', webId);
+					fd.append('task_id', taskId);
+					fd.append('url', targetUrl);
+
+					auditBtn.disabled = true;
+					box.hidden = false;
+					box.innerHTML = '<p style="margin:0;">Đang phân tích dữ liệu GSC/GA4 + HTML thực tế và sinh kế hoạch 4 khối...</p>';
+
+					fetch(config.ajaxUrl || '', { method: 'POST', credentials: 'same-origin', body: fd })
+						.then((r) => r.json())
+						.then((res) => {
+							if (res && res.success && res.data && res.data.report) {
+								const reportText = String(res.data.report);
+								box.innerHTML = `
+									<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+										<strong>Micro-Audit AI (${escapeHtml(res.data.model || 'AI')}) - ${escapeHtml(res.data.url || targetUrl)}</strong>
+										<button type="button" class="button button-small seo-web-ap-copy-audit-btn">Sao chép kế hoạch</button>
+									</div>
+									<pre style="white-space:pre-wrap;font-family:inherit;font-size:13px;line-height:1.55;margin:0;">${escapeHtml(reportText)}</pre>
+								`;
+								const copyAuditBtn = box.querySelector('.seo-web-ap-copy-audit-btn');
+								if (copyAuditBtn && navigator.clipboard) {
+									copyAuditBtn.addEventListener('click', () => {
+										navigator.clipboard.writeText(reportText);
+										copyAuditBtn.textContent = 'Đã sao chép';
+									});
+								}
+							} else {
+								const msg = res && res.data && res.data.message ? res.data.message : 'Không thể sinh Micro-Audit AI.';
+								box.innerHTML = `<p style="color:#b91c1c;margin:0;">${escapeHtml(msg)}</p>`;
+							}
+						})
+						.catch(() => {
+							box.innerHTML = '<p style="color:#b91c1c;margin:0;">Lỗi kết nối khi chạy Micro-Audit AI.</p>';
+						})
+						.finally(() => {
+							auditBtn.disabled = false;
+						});
 					return;
 				}
 

@@ -35,6 +35,11 @@
 		const aiProviderLabel = document.getElementById('seo-web-blog-ai-provider-label');
 		const testConnBtn = document.getElementById('seo-web-blog-test-conn-btn');
 		const connNotice = document.getElementById('seo-web-blog-conn-notice');
+		const testDriveBtn = document.getElementById('seo-web-blog-test-drive-btn');
+		const driveNotice = document.getElementById('seo-web-blog-drive-notice');
+		const driveFolderInput = document.getElementById('seo_web_blog_drive_folder');
+		const driveMaxInput = document.getElementById('seo_web_blog_drive_max');
+		const driveReuseCb = document.getElementById('seo_web_blog_drive_reuse');
 		const targetUrlEl = document.getElementById('seo-web-blog-target-url');
 		const targetAdminEl = document.getElementById('seo-web-blog-target-admin');
 		const targetErrEl = document.getElementById('seo-web-blog-target-err');
@@ -138,6 +143,9 @@
 			if (remotePassBadge) remotePassBadge.hidden = !st.has_remote_app_password;
 			if (remotePassInput) remotePassInput.value = st.has_remote_app_password ? '************' : '';
 			if (clearRemotePassCb) clearRemotePassCb.checked = false;
+			if (driveFolderInput && st.drive_folder_id !== undefined) driveFolderInput.value = st.drive_folder_id || '';
+			if (driveMaxInput && st.drive_max_images !== undefined) driveMaxInput.value = st.drive_max_images;
+			if (driveReuseCb) driveReuseCb.checked = !!Number(st.drive_allow_reuse || 0);
 			if (aiStatusPill) {
 				aiStatusPill.textContent = st.has_ai_api_key ? 'Đã cấu hình' : 'Chưa cấu hình';
 				aiStatusPill.classList.toggle('seo-web-ap-chip--ok', !!st.has_ai_api_key);
@@ -836,11 +844,16 @@
 				if (!sugItem) return;
 
 				const fd = new FormData();
+				const sugKw = String(sugItem.focus_keyword || '').trim();
+				const autoMetaDesc = sugKw
+					? `Discover ${sugKw}: practical local tips, Quick Facts, and travel advice for Vietnam visitors. Plan smarter today.`.slice(0, 158)
+					: '';
 				fd.append('action', 'seo_web_blog_queue_add');
 				fd.append('nonce', config.nonce || '');
 				fd.append('web_id', webId);
-				fd.append('title', sugItem.focus_keyword);
-				fd.append('focus_keyword', sugItem.focus_keyword);
+				fd.append('title', sugKw);
+				fd.append('focus_keyword', sugKw);
+				fd.append('meta_description', autoMetaDesc);
 				fd.append('search_intent', sugItem.search_intent || 'Informational');
 				fd.append('related_landing_page', sugItem.url || '');
 				fd.append('notes', sugItem.reason || '');
@@ -884,6 +897,33 @@
 					})
 					.catch(() => showNotice(connNotice, 'Lỗi kết nối máy chủ.', 'error'))
 					.finally(() => { testConnBtn.disabled = false; });
+			});
+		}
+
+		if (testDriveBtn) {
+			testDriveBtn.addEventListener('click', function () {
+				const fd = new FormData();
+				fd.append('action', 'seo_web_blog_test_drive');
+				fd.append('nonce', config.nonce || '');
+				fd.append('web_id', webId);
+				fd.append('drive_folder_id', driveFolderInput ? driveFolderInput.value.trim() : '');
+				testDriveBtn.disabled = true;
+				const orig = testDriveBtn.textContent;
+				testDriveBtn.textContent = 'Đang kiểm tra...';
+				fetch(config.ajaxUrl || '', { method: 'POST', credentials: 'same-origin', body: fd })
+					.then((r) => r.json())
+					.then((res) => {
+						if (res && res.success && res.data) {
+							showNotice(driveNotice, res.data.message || 'Kết nối Google Drive thành công.', 'success');
+						} else {
+							showNotice(driveNotice, (res && res.data && res.data.message) || 'Kiểm tra thư mục Drive thất bại.', 'error');
+						}
+					})
+					.catch(() => showNotice(driveNotice, 'Lỗi kết nối khi kiểm tra Google Drive.', 'error'))
+					.finally(() => {
+						testDriveBtn.disabled = false;
+						testDriveBtn.textContent = orig;
+					});
 			});
 		}
 

@@ -54,6 +54,7 @@ class SEO_Web_Settings {
 
 		add_action( 'admin_menu', array( $this, 'register_menu_page' ) );
 		add_action( 'admin_init', array( $this, 'register_settings' ) );
+		add_action( 'wp_ajax_seo_web_test_ai_connection', array( $this, 'ajax_test_ai_connection' ) );
 	}
 
 	/**
@@ -102,6 +103,7 @@ class SEO_Web_Settings {
 			'debug_logging'           => 0,
 			'ai_provider'             => 'fallback_seo_draft',
 			'ai_model'                => 'gpt-4o-mini',
+			'ai_fallback_model'       => '',
 			'ai_api_key_enc'          => '',
 		);
 	}
@@ -172,15 +174,17 @@ class SEO_Web_Settings {
 			$provider = 'fallback_seo_draft';
 		}
 
-		$model      = ! empty( $opts['ai_model'] ) ? sanitize_text_field( (string) $opts['ai_model'] ) : 'gpt-4o-mini';
-		$enc        = (string) ( $opts['ai_api_key_enc'] ?? '' );
-		$ai_api_key = self::decrypt_secret( $enc );
+		$model          = ! empty( $opts['ai_model'] ) ? sanitize_text_field( (string) $opts['ai_model'] ) : 'gpt-4o-mini';
+		$fallback_model = ! empty( $opts['ai_fallback_model'] ) ? sanitize_text_field( (string) $opts['ai_fallback_model'] ) : '';
+		$enc            = (string) ( $opts['ai_api_key_enc'] ?? '' );
+		$ai_api_key     = self::decrypt_secret( $enc );
 
 		return array(
-			'ai_provider'    => $provider,
-			'ai_model'       => $model,
-			'ai_api_key'     => $ai_api_key,
-			'has_ai_api_key' => '' !== $ai_api_key,
+			'ai_provider'       => $provider,
+			'ai_model'          => $model,
+			'ai_fallback_model' => $fallback_model,
+			'ai_api_key'        => $ai_api_key,
+			'has_ai_api_key'    => '' !== $ai_api_key,
 		);
 	}
 
@@ -215,6 +219,10 @@ class SEO_Web_Settings {
 			? sanitize_text_field( $input['ai_model'] )
 			: ( ! empty( $existing['ai_model'] ) ? sanitize_text_field( (string) $existing['ai_model'] ) : $defaults['ai_model'] );
 
+		$ai_fallback_model = isset( $input['ai_fallback_model'] )
+			? sanitize_text_field( trim( (string) $input['ai_fallback_model'] ) )
+			: ( ! empty( $existing['ai_fallback_model'] ) ? sanitize_text_field( (string) $existing['ai_fallback_model'] ) : '' );
+
 		$new_ai_key  = isset( $input['ai_api_key'] ) ? trim( (string) $input['ai_api_key'] ) : '';
 		$is_key_mask = ( '' === $new_ai_key || 1 === preg_match( '/^\*+$/', $new_ai_key ) );
 		$ai_key_enc  = ! empty( $input['clear_ai_api_key'] )
@@ -228,6 +236,7 @@ class SEO_Web_Settings {
 			'debug_logging'           => $debug,
 			'ai_provider'             => $ai_provider,
 			'ai_model'                => $ai_model,
+			'ai_fallback_model'       => $ai_fallback_model,
 			'ai_api_key_enc'          => $ai_key_enc,
 		);
 	}
@@ -340,9 +349,32 @@ class SEO_Web_Settings {
 									<label for="seo_web_settings_ai_model"><?php esc_html_e( 'AI Model (tùy chọn)', 'seo-web' ); ?></label>
 								</th>
 								<td>
-									<input type="text" id="seo_web_settings_ai_model" class="regular-text" placeholder="gpt-4o-mini / gemini-2.0-flash"
+									<input type="text" id="seo_web_settings_ai_model" class="regular-text" list="seo_web_ai_model_suggestions" placeholder="gemini-3.5-flash-lite / gpt-4o-mini"
 										name="<?php echo esc_attr( self::OPTION_NAME ); ?>[ai_model]"
 										value="<?php echo esc_attr( $settings['ai_model'] ); ?>" />
+									<datalist id="seo_web_ai_model_suggestions">
+										<option value="gemini-3.5-flash-lite"></option>
+										<option value="gemini-3.8-flash"></option>
+										<option value="gemini-4-hydrogen"></option>
+										<option value="gemini-3.1-flash-lite"></option>
+										<option value="gemini-2.5-flash"></option>
+										<option value="gemini-2.5-pro"></option>
+										<option value="gpt-4o-mini"></option>
+										<option value="gpt-4.1-mini"></option>
+										<option value="gpt-4o"></option>
+									</datalist>
+									<p class="description"><?php esc_html_e( 'Khuyên dùng: gemini-3.5-flash-lite (hoặc gemini-3.8-flash, gemini-4-hydrogen, gemini-3.1-flash-lite khi chọn Google Gemini) hoặc gpt-4o-mini (khi chọn OpenAI).', 'seo-web' ); ?></p>
+								</td>
+							</tr>
+							<tr>
+								<th scope="row">
+									<label for="seo_web_settings_ai_fallback_model"><?php esc_html_e( 'Gemini Fallback Model (tùy chọn)', 'seo-web' ); ?></label>
+								</th>
+								<td>
+									<input type="text" id="seo_web_settings_ai_fallback_model" class="regular-text" list="seo_web_ai_model_suggestions" placeholder="gemini-3.1-flash-lite"
+										name="<?php echo esc_attr( self::OPTION_NAME ); ?>[ai_fallback_model]"
+										value="<?php echo esc_attr( $settings['ai_fallback_model'] ?? '' ); ?>" />
+									<p class="description"><?php esc_html_e( 'Nếu model Gemini chính gặp lỗi (503/429/404), tự thử 1 lần sang model dự phòng này trước khi dừng và báo lỗi (không dùng bài nháp tĩnh thay thế). Để trống nếu không muốn chuyển model.', 'seo-web' ); ?></p>
 								</td>
 							</tr>
 							<tr>
@@ -367,7 +399,13 @@ class SEO_Web_Settings {
 											</label>
 										</div>
 									<?php endif; ?>
-									<p class="description"><?php esc_html_e( 'Dùng chung cho chức năng Auto-Blog trên tất cả website. Khóa được mã hóa trước khi lưu.', 'seo-web' ); ?></p>
+									<p class="description"><?php esc_html_e( 'Dùng chung cho Gợi ý Meta Title/Description và Auto-Blog trên tất cả website. Khóa được mã hóa trước khi lưu.', 'seo-web' ); ?></p>
+									<div style="margin-top:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+										<button type="button" class="button button-secondary" id="seo-web-test-ai-btn">
+											<?php esc_html_e( 'Kiểm tra kết nối AI', 'seo-web' ); ?>
+										</button>
+									</div>
+									<div id="seo-web-ai-result" class="seo-web-notice" role="status" aria-live="polite" style="margin-top:8px;" hidden></div>
 								</td>
 							</tr>
 						</table>
@@ -472,5 +510,111 @@ class SEO_Web_Settings {
 			</div>
 		</div>
 		<?php
+	}
+
+	/**
+	 * AJAX handler: test configured or newly entered AI Provider connection (Gemini / OpenAI).
+	 *
+	 * @return void
+	 */
+	public function ajax_test_ai_connection() {
+		check_ajax_referer( 'seo_web_admin_nonce', 'nonce' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Bạn không có đủ quyền thực hiện thao tác này.', 'seo-web' ) ), 403 );
+		}
+
+		$saved    = self::get_ai_settings();
+		$provider = isset( $_POST['ai_provider'] ) ? sanitize_key( wp_unslash( $_POST['ai_provider'] ) ) : $saved['ai_provider'];
+		if ( ! in_array( $provider, self::ALLOWED_AI_PROVIDERS, true ) ) {
+			$provider = 'fallback_seo_draft';
+		}
+
+		if ( 'fallback_seo_draft' === $provider ) {
+			wp_send_json_success( array( 'message' => __( 'Đang dùng chế độ Bản nháp SEO chuẩn (không cần API Key).', 'seo-web' ) ) );
+		}
+
+		$raw_key = isset( $_POST['ai_api_key'] ) ? trim( (string) wp_unslash( $_POST['ai_api_key'] ) ) : '';
+		$is_mask = ( '' === $raw_key || self::PASSWORD_MASK === $raw_key || 1 === preg_match( '/^\*+$/', $raw_key ) );
+		$api_key = $is_mask ? $saved['ai_api_key'] : $raw_key;
+
+		if ( '' === $api_key ) {
+			wp_send_json_error( array( 'message' => __( 'Chưa có AI API Key để kiểm tra.', 'seo-web' ) ) );
+		}
+
+		$raw_model = isset( $_POST['ai_model'] ) ? sanitize_text_field( wp_unslash( $_POST['ai_model'] ) ) : $saved['ai_model'];
+
+		if ( 'gemini' === $provider ) {
+			$model = ( '' !== $raw_model && false !== stripos( $raw_model, 'gemini' ) ) ? $raw_model : 'gemini-3.5-flash-lite';
+			$url   = sprintf( 'https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s', rawurlencode( $model ), rawurlencode( $api_key ) );
+			$res   = wp_remote_post(
+				$url,
+				array(
+					'timeout' => 20,
+					'headers' => array( 'Content-Type' => 'application/json' ),
+					'body'    => wp_json_encode(
+						array(
+							'contents'         => array(
+								array( 'parts' => array( array( 'text' => 'Return JSON: {"ok":true}' ) ) ),
+							),
+							'generationConfig' => array(
+								'responseMimeType' => 'application/json',
+								'maxOutputTokens'  => 24,
+							),
+						)
+					),
+				)
+			);
+
+			if ( is_wp_error( $res ) ) {
+				wp_send_json_error( array( 'message' => 'Gemini: ' . $res->get_error_message() ) );
+			}
+			$code = (int) wp_remote_retrieve_response_code( $res );
+			$body = json_decode( wp_remote_retrieve_body( $res ), true );
+			if ( 200 !== $code ) {
+				$err = trim( (string) ( $body['error']['message'] ?? '' ) );
+				wp_send_json_error(
+					array(
+						'message' => sprintf( __( 'Gemini lỗi HTTP %1$d%2$s', 'seo-web' ), $code, '' !== $err ? ': ' . $err : '.' ),
+					)
+				);
+			}
+			wp_send_json_success( array( 'message' => sprintf( __( 'Kết nối Google Gemini thành công (model: %s).', 'seo-web' ), $model ) ) );
+		}
+
+		$model = ( '' !== $raw_model && false === stripos( $raw_model, 'gemini' ) ) ? $raw_model : 'gpt-4o-mini';
+		$res   = wp_remote_post(
+			'https://api.openai.com/v1/chat/completions',
+			array(
+				'timeout' => 20,
+				'headers' => array(
+					'Authorization' => 'Bearer ' . $api_key,
+					'Content-Type'  => 'application/json',
+				),
+				'body'    => wp_json_encode(
+					array(
+						'model'      => $model,
+						'max_tokens' => 16,
+						'messages'   => array(
+							array( 'role' => 'user', 'content' => 'Reply OK' ),
+						),
+					)
+				),
+			)
+		);
+		if ( is_wp_error( $res ) ) {
+			wp_send_json_error( array( 'message' => 'OpenAI: ' . $res->get_error_message() ) );
+		}
+		$code = (int) wp_remote_retrieve_response_code( $res );
+		$body = json_decode( wp_remote_retrieve_body( $res ), true );
+		if ( 200 !== $code ) {
+			$err = trim( (string) ( $body['error']['message'] ?? '' ) );
+			wp_send_json_error(
+				array(
+					'message' => sprintf( __( 'OpenAI lỗi HTTP %1$d%2$s', 'seo-web' ), $code, '' !== $err ? ': ' . $err : '.' ),
+				)
+			);
+		}
+		wp_send_json_success( array( 'message' => sprintf( __( 'Kết nối OpenAI thành công (model: %s).', 'seo-web' ), $model ) ) );
 	}
 }

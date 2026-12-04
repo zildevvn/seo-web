@@ -124,16 +124,28 @@ class SEO_Web_Blog_Queue {
 	}
 
 	/**
-	 * Check if an item with the same normalized slug already exists in this website's Blog Queue.
+	 * Decode HTML entities cleanly to plain text (e.g. &amp; -> &) while sanitizing unsafe tags.
 	 *
-	 * @param int    $web_id        Website ID.
-	 * @param string $slug_or_title Raw slug or title.
-	 * @return array|null Matching row summary (id, title, status, slug) or null.
+	 * @param string $text Raw input text.
+	 * @return string
 	 */
-	public function find_duplicate_slug_in_queue( $web_id, $slug_or_title ) {
+	public static function clean_plain_text( $text ) {
+		$stripped = wp_strip_all_tags( (string) $text );
+		$decoded  = html_entity_decode( $stripped, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		return trim( sanitize_text_field( $decoded ) );
+	}
+
+	/**
+	 * Check if an item with the same normalized slug (100% by Focus Keyword, fallback Title) already exists in Blog Queue.
+	 *
+	 * @param int    $web_id         Website ID.
+	 * @param string $slug_or_source Raw slug or keyword/title source.
+	 * @return array|null Matching row summary (id, title, focus_keyword, status, slug) or null.
+	 */
+	public function find_duplicate_slug_in_queue( $web_id, $slug_or_source ) {
 		global $wpdb;
 
-		$target_slug = sanitize_title( (string) $slug_or_title );
+		$target_slug = sanitize_title( (string) $slug_or_source );
 		if ( '' === $target_slug ) {
 			return null;
 		}
@@ -143,7 +155,7 @@ class SEO_Web_Blog_Queue {
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 		$rows = $wpdb->get_results(
-			$wpdb->prepare( "SELECT id, title, status FROM {$table} WHERE web_id = %d", intval( $web_id ) ),
+			$wpdb->prepare( "SELECT id, title, focus_keyword, status FROM {$table} WHERE web_id = %d", intval( $web_id ) ),
 			ARRAY_A
 		);
 
@@ -152,7 +164,8 @@ class SEO_Web_Blog_Queue {
 		}
 
 		foreach ( $rows as $row ) {
-			if ( sanitize_title( (string) ( $row['title'] ?? '' ) ) === $target_slug ) {
+			$src = '' !== trim( (string) ( $row['focus_keyword'] ?? '' ) ) ? (string) $row['focus_keyword'] : (string) ( $row['title'] ?? '' );
+			if ( sanitize_title( $src ) === $target_slug ) {
 				$row['slug'] = $target_slug;
 				return $row;
 			}
@@ -253,8 +266,8 @@ class SEO_Web_Blog_Queue {
 
 		$this->maybe_install_table();
 		$web_id        = intval( $web_id );
-		$title         = sanitize_text_field( trim( (string) ( $data['title'] ?? '' ) ) );
-		$focus_keyword = sanitize_text_field( trim( (string) ( $data['focus_keyword'] ?? '' ) ) );
+		$title         = self::clean_plain_text( $data['title'] ?? '' );
+		$focus_keyword = self::clean_plain_text( $data['focus_keyword'] ?? '' );
 
 		if ( '' === $title && '' === $focus_keyword ) {
 			return new WP_Error( 'missing_title', __( 'Vui lòng nhập Tiêu đề dự kiến hoặc Focus Keyword.', 'seo-web' ) );
@@ -272,7 +285,8 @@ class SEO_Web_Blog_Queue {
 			return new WP_Error( 'duplicate_queue_item', __( 'Chủ đề / Focus Keyword này đã tồn tại trong Blog Queue của website.', 'seo-web' ) );
 		}
 
-		$dup_slug = $this->find_duplicate_slug_in_queue( $web_id, ! empty( $data['slug'] ) ? $data['slug'] : $title );
+		$slug_source = ! empty( $data['slug'] ) ? $data['slug'] : ( '' !== $focus_keyword ? $focus_keyword : $title );
+		$dup_slug    = $this->find_duplicate_slug_in_queue( $web_id, $slug_source );
 		if ( $dup_slug ) {
 			return new WP_Error(
 				'duplicate_queue_slug',
@@ -319,7 +333,7 @@ class SEO_Web_Blog_Queue {
 				'wp_post_url'          => esc_url_raw( $data['wp_post_url'] ?? '' ),
 				'category_ids'         => wp_json_encode( $cat_ids ),
 				'category_names'       => wp_json_encode( $cat_names ),
-				'meta_description'     => sanitize_textarea_field( $data['meta_description'] ?? '' ),
+				'meta_description'     => self::clean_plain_text( $data['meta_description'] ?? '' ),
 				'created_at'           => $now,
 				'updated_at'           => $now,
 			),
@@ -407,7 +421,7 @@ class SEO_Web_Blog_Queue {
 			$formats[]                = '%s';
 		}
 		if ( array_key_exists( 'meta_description', $data ) ) {
-			$update['meta_description'] = sanitize_textarea_field( (string) $data['meta_description'] );
+			$update['meta_description'] = self::clean_plain_text( $data['meta_description'] );
 			$formats[]                  = '%s';
 		}
 
@@ -454,8 +468,8 @@ class SEO_Web_Blog_Queue {
 			'id'                   => (int) $row['id'],
 			'web_id'               => (int) $row['web_id'],
 			'queue_key'            => (string) $row['queue_key'],
-			'title'                => (string) $row['title'],
-			'focus_keyword'        => (string) $row['focus_keyword'],
+			'title'                => self::clean_plain_text( $row['title'] ),
+			'focus_keyword'        => self::clean_plain_text( $row['focus_keyword'] ),
 			'secondary_keywords'   => (string) $row['secondary_keywords'],
 			'search_intent'        => (string) $row['search_intent'],
 			'topic_cluster'        => (string) $row['topic_cluster'],
@@ -470,7 +484,7 @@ class SEO_Web_Blog_Queue {
 			'wp_edit_url'          => $edit_url,
 			'category_ids'         => is_array( $cat_ids ) ? array_values( array_map( 'intval', $cat_ids ) ) : array(),
 			'category_names'       => is_array( $cat_names ) ? array_values( array_map( 'sanitize_text_field', $cat_names ) ) : array(),
-			'meta_description'     => (string) ( $row['meta_description'] ?? '' ),
+			'meta_description'     => self::clean_plain_text( $row['meta_description'] ?? '' ),
 			'created_at'           => (string) $row['created_at'],
 			'updated_at'           => (string) $row['updated_at'],
 		);
@@ -511,9 +525,9 @@ class SEO_Web_Blog_Queue {
 		}
 
 		$raw_data      = wp_unslash( $_POST );
-		$title         = sanitize_text_field( trim( (string) ( $raw_data['title'] ?? '' ) ) );
-		$focus_keyword = sanitize_text_field( trim( (string) ( $raw_data['focus_keyword'] ?? '' ) ) );
-		$slug_source   = ! empty( $raw_data['slug'] ) ? (string) $raw_data['slug'] : ( '' !== $title ? $title : $focus_keyword );
+		$title         = self::clean_plain_text( $raw_data['title'] ?? '' );
+		$focus_keyword = self::clean_plain_text( $raw_data['focus_keyword'] ?? '' );
+		$slug_source   = ! empty( $raw_data['slug'] ) ? (string) $raw_data['slug'] : ( '' !== $focus_keyword ? $focus_keyword : $title );
 
 		$dup_queue = $this->find_duplicate_slug_in_queue( $web_id, $slug_source );
 		if ( $dup_queue ) {

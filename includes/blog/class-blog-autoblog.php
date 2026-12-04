@@ -50,16 +50,25 @@ class SEO_Web_Blog_Autoblog {
 	private $publisher;
 
 	/**
+	 * Google Drive client.
+	 *
+	 * @var SEO_Web_Google_Drive|null
+	 */
+	private $drive;
+
+	/**
 	 * Constructor.
 	 *
-	 * @param SEO_Web_Blog_Settings  $settings  Blog settings.
-	 * @param SEO_Web_Blog_Queue     $queue     Blog queue.
-	 * @param SEO_Web_Blog_Publisher $publisher Blog publisher.
+	 * @param SEO_Web_Blog_Settings     $settings  Blog settings.
+	 * @param SEO_Web_Blog_Queue        $queue     Blog queue.
+	 * @param SEO_Web_Blog_Publisher    $publisher Blog publisher.
+	 * @param SEO_Web_Google_Drive|null $drive     Google Drive client.
 	 */
-	public function __construct( SEO_Web_Blog_Settings $settings, SEO_Web_Blog_Queue $queue, SEO_Web_Blog_Publisher $publisher ) {
+	public function __construct( SEO_Web_Blog_Settings $settings, SEO_Web_Blog_Queue $queue, SEO_Web_Blog_Publisher $publisher, SEO_Web_Google_Drive $drive = null ) {
 		$this->settings  = $settings;
 		$this->queue     = $queue;
 		$this->publisher = $publisher;
+		$this->drive     = $drive ? $drive : ( class_exists( 'SEO_Web_Google_Drive' ) ? new SEO_Web_Google_Drive() : null );
 
 		add_filter( 'seo_web_autoblog_engine', array( $this, 'provide_engine_instance' ) );
 		add_action( 'init', array( $this, 'ensure_cron_scheduled' ) );
@@ -195,8 +204,9 @@ class SEO_Web_Blog_Autoblog {
 		}
 		set_transient( $lock_key, 1, 120 );
 
-		// Pre-flight duplicate slug check BEFORE calling AI (saves tokens/quota and avoids WP-Cron loops).
-		$slug_check = $this->publisher->check_post_slug_exists( $web_id, $item['title'] ?? '', $override );
+		// Pre-flight duplicate slug check BEFORE calling AI (slug 100% derived from Focus Keyword, fallback Title).
+		$slug_source = ! empty( $item['focus_keyword'] ) ? (string) $item['focus_keyword'] : (string) ( $item['title'] ?? '' );
+		$slug_check  = $this->publisher->check_post_slug_exists( $web_id, $slug_source, $override );
 		if ( is_wp_error( $slug_check ) ) {
 			delete_transient( $lock_key );
 			$this->append_log(
@@ -260,15 +270,37 @@ class SEO_Web_Blog_Autoblog {
 		$settings = $this->settings->get_settings( $web_id );
 		$ai_cfg   = $this->settings->get_effective_ai_config( $web_id );
 
-		$intent_info           = $this->detect_search_intent_from_serp( $item, $settings['target_site_url'] ?? '' );
-		$item['search_intent'] = $intent_info['intent'];
-		$item['serp_context']  = $intent_info['serp_context'];
-		$item['content_type']  = 'blog';
+		$intent_info                      = $this->detect_search_intent_from_serp( $item, $settings['target_site_url'] ?? '' );
+		$item['search_intent']            = $intent_info['intent'];
+		$item['serp_context']             = $intent_info['serp_context'];
+		$item['content_type']             = 'blog';
+		$item['target_site_url']          = $settings['target_site_url'] ?? '';
+		$item['verified_internal_links']  = $this->collect_verified_internal_links( $web_id, $item, $settings );
 
 		$generated = $this->generate_post_payload( $item, $settings, $ai_cfg );
+		if ( is_wp_error( $generated ) ) {
+			delete_transient( $lock_key );
+			$this->append_log(
+				$web_id,
+				array(
+					'time'    => current_time( 'mysql' ),
+					'trigger' => $trigger,
+					'title'   => $item['title'] ?? '',
+					'status'  => 'error',
+					'message' => $generated->get_error_message(),
+				)
+			);
+			return $generated;
+		}
+		$generated['slug'] = sanitize_title( $this->clean_plain_seo_text( $slug_source ) );
 		if ( ! empty( $item['category_ids'] ) && is_array( $item['category_ids'] ) ) {
 			$generated['categories'] = array_values( array_filter( array_map( 'intval', $item['category_ids'] ) ) );
 		}
+
+		$drive_result   = $this->attach_drive_images_to_payload( $web_id, $item, $settings, $generated, $override );
+		$generated      = $drive_result['payload'];
+		$drive_warnings = $drive_result['warnings'];
+
 		$published = $this->publisher->publish( $web_id, $generated, $override );
 
 		delete_transient( $lock_key );
@@ -290,9 +322,20 @@ class SEO_Web_Blog_Autoblog {
 		$new_q_status = ( 'publish' === $published['status'] ) ? 'published' : 'wp_draft';
 		$mode_label   = ( 'rest_api' === $published['mode'] ) ? 'REST API' : __( 'Nội bộ', 'seo-web' );
 		$gen_source   = $generated['source_label'];
-		$cat_warnings = ! empty( $published['category_warnings'] ) && is_array( $published['category_warnings'] )
-			? implode( ' ', $published['category_warnings'] )
-			: '';
+		$all_warnings = array();
+		if ( ! empty( $generated['quality_notes'] ) && is_array( $generated['quality_notes'] ) ) {
+			$all_warnings = array_merge( $all_warnings, $generated['quality_notes'] );
+		}
+		if ( ! empty( $published['category_warnings'] ) && is_array( $published['category_warnings'] ) ) {
+			$all_warnings = array_merge( $all_warnings, $published['category_warnings'] );
+		}
+		if ( ! empty( $drive_warnings ) ) {
+			$all_warnings = array_merge( $all_warnings, $drive_warnings );
+		}
+		if ( ! empty( $published['seo_warnings'] ) && is_array( $published['seo_warnings'] ) ) {
+			$all_warnings = array_merge( $all_warnings, $published['seo_warnings'] );
+		}
+		$cat_warnings = implode( ' ', $all_warnings );
 		$exec_note    = trim(
 			( ! empty( $item['notes'] ) ? $item['notes'] . "\n" : '' )
 			. sprintf(
@@ -369,90 +412,55 @@ class SEO_Web_Blog_Autoblog {
 		if ( ! empty( $ai_cfg['ai_model'] ) ) {
 			$settings['ai_model'] = $ai_cfg['ai_model'];
 		}
+		if ( ! empty( $ai_cfg['ai_fallback_model'] ) ) {
+			$settings['ai_fallback_model'] = $ai_cfg['ai_fallback_model'];
+		}
 
-		if ( 'openai' === $provider && '' !== $api_key ) {
-			$ai_res = $this->call_openai( $item, $settings, $api_key );
-			if ( ! is_wp_error( $ai_res ) ) {
-				return $ai_res;
+		if ( 'gemini' === $provider ) {
+			if ( '' === $api_key ) {
+				return new WP_Error( 'gemini_missing_key', __( 'Chưa cấu hình Google Gemini API Key. Đã dừng tạo bài để tránh xuất bản bản nháp tĩnh.', 'seo-web' ) );
 			}
-		} elseif ( 'gemini' === $provider && '' !== $api_key ) {
-			$ai_res = $this->call_gemini( $item, $settings, $api_key );
-			if ( ! is_wp_error( $ai_res ) ) {
-				return $ai_res;
+			// Fail-fast: when Gemini is selected, never fall back to static SEO draft.
+			return $this->call_gemini( $item, $settings, $api_key );
+		} elseif ( 'openai' === $provider ) {
+			if ( '' === $api_key ) {
+				return new WP_Error( 'openai_missing_key', __( 'Chưa cấu hình OpenAI API Key. Đã dừng tạo bài để tránh xuất bản bản nháp tĩnh.', 'seo-web' ) );
 			}
+			// Fail-fast: keep OpenAI consistent with Gemini (no silent static draft fallback).
+			return $this->call_openai( $item, $settings, $api_key );
 		}
 
-		// Fallback: structured English SEO-ready HTML draft with Intro, Quick Facts, numbered H2/H3, and natural CTA.
-		$sec_kws  = ! empty( $item['secondary_keywords'] ) ? (string) $item['secondary_keywords'] : '';
-		$intent   = ! empty( $item['search_intent'] ) ? (string) $item['search_intent'] : 'Informational';
-		$cluster  = ! empty( $item['topic_cluster'] ) ? (string) $item['topic_cluster'] : '';
-		$ctype    = ! empty( $item['content_type'] ) ? (string) $item['content_type'] : '';
-		$audience = 'International travelers preparing to visit Vietnam';
-		$lp_url   = ! empty( $item['related_landing_page'] ) ? esc_url_raw( (string) $item['related_landing_page'] ) : '';
-
-		$facts   = array();
-		$facts[] = '<li><strong>Focus Keyword:</strong> ' . esc_html( $focus_kw ) . '</li>';
-		$facts[] = '<li><strong>Target Audience:</strong> ' . esc_html( $audience ) . '</li>';
-		$facts[] = '<li><strong>Search Intent:</strong> ' . esc_html( $intent ) . '</li>';
-		$facts[] = '<li><strong>Language:</strong> English</li>';
-		if ( '' !== $cluster ) {
-			$facts[] = '<li><strong>Topic Cluster:</strong> ' . esc_html( $cluster ) . '</li>';
-		}
-		if ( '' !== $ctype ) {
-			$facts[] = '<li><strong>Content Format:</strong> ' . esc_html( $ctype ) . '</li>';
-		}
-		if ( '' !== $lp_url ) {
-			$facts[] = '<li><strong>Related Guide:</strong> <a href="' . esc_url( $lp_url ) . '">' . esc_html( $lp_url ) . '</a></li>';
-		}
-
-		$content  = '<p>' . esc_html( sprintf( 'Planning your trip around %1$s? This practical guide breaks down what international travelers preparing to visit Vietnam actually need to know before they go.', $focus_kw ) ) . "</p>\n\n";
-		$content .= "<h2>Quick Facts</h2>\n";
-		$content .= "<ul>\n\t" . implode( "\n\t", $facts ) . "\n</ul>\n\n";
-		$content .= '<h2>' . esc_html( sprintf( '1. Overview of %s', $focus_kw ) ) . "</h2>\n";
-		$content .= '<h3>' . esc_html( sprintf( '1.1. Why %s matters for your Vietnam trip', $focus_kw ) ) . "</h3>\n";
-		$content .= '<p>' . esc_html( sprintf( 'Understand the core context around %s so you can plan smoothly and avoid common first-time surprises.', $focus_kw ) ) . "</p>\n";
-		$content .= "<h3>1.2. Related details to keep in mind</h3>\n";
-		$content .= '<p>' . esc_html( '' !== $sec_kws ? sprintf( 'Key related topics to factor into your itinerary include: %s.', $sec_kws ) : sprintf( 'Consider timing, local customs, and practical logistics connected to %s.', $focus_kw ) ) . "</p>\n\n";
-		$content .= "<h2>2. Practical Tips &amp; What to Know Before Going</h2>\n";
-		$content .= "<h3>2.1. Preparing ahead of time</h3>\n";
-		$content .= "<p>Double-check verified local schedules, booking requirements, and seasonal weather notes before finalizing your plans.</p>\n";
-		$content .= "<h3>2.2. Choosing the best option for your travel style</h3>\n";
-		$content .= "<p>Compare pacing, comfort, and accessibility based on your itinerary rather than rushing through too many stops in one day.</p>\n\n";
-		$content .= '<h2>' . esc_html( sprintf( '3. Frequently Asked Questions About %s', $focus_kw ) ) . "</h2>\n";
-		$content .= "<h3>3.1. What should first-time visitors check first?</h3>\n";
-		$content .= '<p>' . esc_html( sprintf( 'Start with verified official details, realistic travel times, and local recommendations tailored to %s.', $focus_kw ) ) . "</p>\n\n";
-		$content .= "<h2>Conclusion</h2>\n";
-		if ( '' !== $lp_url ) {
-			$content .= '<p>' . sprintf(
-				'With a little preparation, exploring %1$s can be one of the highlights of your Vietnam journey. Explore our related page on %2$s when you are ready to plan your next step.',
-				esc_html( $focus_kw ),
-				'<a href="' . esc_url( $lp_url ) . '">' . esc_html( $focus_kw ) . '</a>'
-			) . "</p>\n";
-		} else {
-			$content .= '<p>' . esc_html( sprintf( 'With the right preparation, %s fits naturally into a relaxed and memorable Vietnam itinerary. Save these notes and refine your route as your travel dates approach.', $focus_kw ) ) . "</p>\n";
-		}
-
-		$custom_meta_desc = trim( (string) ( $item['meta_description'] ?? '' ) );
+		// Explicit fallback_seo_draft mode only.
+		$structured    = $this->build_fallback_structured_article( $item, $focus_kw );
+		$normalized    = $this->normalize_structured_article( $structured, $item );
+		$content       = $this->assemble_gutenberg_post_content( $normalized, $item );
+		$site_url      = (string) ( $settings['target_site_url'] ?? ( $item['target_site_url'] ?? '' ) );
+		$quality_notes = $this->audit_content_quality( $normalized, $focus_kw, $content, $site_url );
+		$custom_meta_desc = $this->clean_plain_seo_text( $item['meta_description'] ?? '' );
+		$clean_title      = $this->clean_plain_seo_text( $title );
+		$clean_focus_kw   = $this->clean_plain_seo_text( $focus_kw );
 		$fallback_desc    = '' !== $custom_meta_desc
 			? $custom_meta_desc
-			: sprintf( 'Essential %s guide for Vietnam travelers: Quick Facts, practical tips, and FAQs.', $focus_kw );
+			: $this->fit_meta_description( sprintf( 'Essential %s guide for Vietnam travelers: Quick Facts, practical tips, and FAQs.', $clean_focus_kw ), $clean_focus_kw );
 
 		return array(
-			'title'        => $title,
-			'content'      => $content,
-			'excerpt'      => '' !== $custom_meta_desc ? $custom_meta_desc : sprintf( 'Practical English guide on %s for international travelers visiting Vietnam, including Quick Facts and FAQs.', $focus_kw ),
-			'status'       => $settings['publish_status'] ?? 'draft',
-			'source_label' => __( 'Bản nháp SEO H2/H3 chuẩn (English)', 'seo-web' ),
-			'seo_meta'     => array(
-				'rank_math_title'         => $title,
+			'title'         => $clean_title,
+			'slug'          => sanitize_title( '' !== $clean_focus_kw ? $clean_focus_kw : $clean_title ),
+			'content'       => $content,
+			'excerpt'       => $fallback_desc,
+			'status'        => $settings['publish_status'] ?? 'draft',
+			'source_label'  => __( 'Bản nháp Gutenberg SEO chuẩn (English)', 'seo-web' ),
+			'quality_notes' => $quality_notes,
+			'seo_meta'      => array(
+				'rank_math_title'         => $clean_title,
 				'rank_math_description'   => $fallback_desc,
-				'rank_math_focus_keyword' => $focus_kw,
+				'rank_math_focus_keyword' => $clean_focus_kw,
 			),
 		);
 	}
 
 	/**
-	 * Call OpenAI Chat Completions API to draft structured SEO HTML.
+	 * Call OpenAI Chat Completions API to draft structured SEO article data.
 	 *
 	 * @param array  $item     Queue item.
 	 * @param array  $settings Blog settings.
@@ -460,13 +468,15 @@ class SEO_Web_Blog_Autoblog {
 	 * @return array|WP_Error
 	 */
 	private function call_openai( array $item, array $settings, $api_key ) {
-		$model   = ! empty( $settings['ai_model'] ) ? $settings['ai_model'] : 'gpt-4o-mini';
+		$model   = ! empty( $settings['ai_model'] ) && false === stripos( (string) $settings['ai_model'], 'gemini' )
+			? (string) $settings['ai_model']
+			: 'gpt-4o-mini';
 		$prompts = $this->build_prompts( $item, $settings );
 
 		$res = wp_remote_post(
 			'https://api.openai.com/v1/chat/completions',
 			array(
-				'timeout' => 45,
+				'timeout' => 60,
 				'headers' => array(
 					'Authorization' => 'Bearer ' . $api_key,
 					'Content-Type'  => 'application/json',
@@ -483,35 +493,36 @@ class SEO_Web_Blog_Autoblog {
 			)
 		);
 
-		if ( is_wp_error( $res ) || 200 !== (int) wp_remote_retrieve_response_code( $res ) ) {
-			return new WP_Error( 'openai_failed', __( 'OpenAI API lỗi, chuyển sang bản nháp SEO chuẩn.', 'seo-web' ) );
+		if ( is_wp_error( $res ) ) {
+			return new WP_Error( 'openai_failed', 'OpenAI: ' . $res->get_error_message() . ' -> chuyển sang bản nháp SEO chuẩn.' );
 		}
-
+		$code = (int) wp_remote_retrieve_response_code( $res );
 		$body = json_decode( wp_remote_retrieve_body( $res ), true );
-		$html = trim( (string) ( $body['choices'][0]['message']['content'] ?? '' ) );
-		if ( '' === $html ) {
-			return new WP_Error( 'openai_empty', __( 'OpenAI trả về nội dung trống.', 'seo-web' ) );
+		if ( 200 !== $code ) {
+			$err = trim( (string) ( $body['error']['message'] ?? '' ) );
+			return new WP_Error( 'openai_failed', sprintf( 'OpenAI HTTP %1$d%2$s -> chuyển sang bản nháp SEO chuẩn.', $code, '' !== $err ? ' (' . $err . ')' : '' ) );
 		}
 
-		$focus_kw         = (string) ( $item['focus_keyword'] ?: $item['title'] );
-		$custom_meta_desc = trim( (string) ( $item['meta_description'] ?? '' ) );
-		$auto_desc        = wp_trim_words( wp_strip_all_tags( $html ), 24 );
-		return array(
-			'title'        => $item['title'],
-			'content'      => $html,
-			'excerpt'      => '' !== $custom_meta_desc ? $custom_meta_desc : wp_trim_words( wp_strip_all_tags( $html ), 28 ),
-			'status'       => $settings['publish_status'] ?? 'draft',
-			'source_label' => 'OpenAI (' . $model . ')',
-			'seo_meta'     => array(
-				'rank_math_title'         => $item['title'],
-				'rank_math_description'   => '' !== $custom_meta_desc ? $custom_meta_desc : $auto_desc,
-				'rank_math_focus_keyword' => $focus_kw,
-			),
+		$raw = trim( (string) ( $body['choices'][0]['message']['content'] ?? '' ) );
+		if ( '' === $raw ) {
+			return new WP_Error( 'openai_empty', __( 'OpenAI trả về nội dung trống -> chuyển sang bản nháp SEO chuẩn.', 'seo-web' ) );
+		}
+
+		return $this->build_payload_from_ai_response(
+			$raw,
+			$item,
+			$settings,
+			'OpenAI (' . $model . ')',
+			array(
+				'provider' => 'openai',
+				'model'    => $model,
+				'api_key'  => $api_key,
+			)
 		);
 	}
 
 	/**
-	 * Call Google Gemini API to draft structured SEO HTML.
+	 * Call Google Gemini API to draft structured SEO article data.
 	 *
 	 * @param array  $item     Queue item.
 	 * @param array  $settings Blog settings.
@@ -519,54 +530,1825 @@ class SEO_Web_Blog_Autoblog {
 	 * @return array|WP_Error
 	 */
 	private function call_gemini( array $item, array $settings, $api_key ) {
-		$model   = ! empty( $settings['ai_model'] ) && false !== stripos( $settings['ai_model'], 'gemini' ) ? $settings['ai_model'] : 'gemini-1.5-flash';
-		$prompts = $this->build_prompts( $item, $settings );
-		$url     = sprintf( 'https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s', rawurlencode( $model ), rawurlencode( $api_key ) );
+		$model          = ! empty( $settings['ai_model'] ) && false !== stripos( (string) $settings['ai_model'], 'gemini' )
+			? trim( (string) $settings['ai_model'] )
+			: 'gemini-3.5-flash-lite';
+		$fallback_model = ! empty( $settings['ai_fallback_model'] ) && false !== stripos( (string) $settings['ai_fallback_model'], 'gemini' )
+			? trim( (string) $settings['ai_fallback_model'] )
+			: '';
+		$prompts        = $this->build_prompts( $item, $settings );
+
+		$used_model = $model;
+		$raw        = $this->request_gemini_generate_content( $api_key, $model, $prompts['system'], $prompts['user'], 60, true );
+
+		if ( is_wp_error( $raw ) && '' !== $fallback_model && 0 !== strcasecmp( $fallback_model, $model ) ) {
+			$raw_fb = $this->request_gemini_generate_content( $api_key, $fallback_model, $prompts['system'], $prompts['user'], 60, true );
+			if ( ! is_wp_error( $raw_fb ) ) {
+				$raw        = $raw_fb;
+				$used_model = $fallback_model;
+			} else {
+				return new WP_Error(
+					'gemini_failed',
+					sprintf(
+						'%s | Fallback (%s): %s - Đã dừng tạo/đẩy bài (không dùng bản nháp tĩnh).',
+						$raw->get_error_message(),
+						$fallback_model,
+						$raw_fb->get_error_message()
+					)
+				);
+			}
+		}
+
+		if ( is_wp_error( $raw ) ) {
+			return new WP_Error( 'gemini_failed', $raw->get_error_message() . ' - Đã dừng tạo/đẩy bài (không dùng bản nháp tĩnh).' );
+		}
+
+		$decoded = $this->decode_ai_json_payload( $raw );
+		if ( ! is_array( $decoded ) || ( empty( $decoded['overview'] ) && empty( $decoded['sections'] ) ) ) {
+			return new WP_Error(
+				'gemini_invalid_response',
+				sprintf( __( 'Gemini (%s) trả về dữ liệu không đúng cấu trúc JSON bài viết. Đã dừng tạo/đẩy bài.', 'seo-web' ), $used_model )
+			);
+		}
+
+		return $this->build_payload_from_ai_response(
+			$raw,
+			$item,
+			$settings,
+			'Gemini (' . $used_model . ')',
+			array(
+				'provider' => 'gemini',
+				'model'    => $used_model,
+				'api_key'  => $api_key,
+			)
+		);
+	}
+
+	/**
+	 * Shared Google Gemini generateContent HTTP client with 1 short transient retry, JSON mode, and detailed errors.
+	 *
+	 * @param string $api_key     Decrypted Gemini API key.
+	 * @param string $model       Gemini model name.
+	 * @param string $system      System instruction.
+	 * @param string $user        User prompt.
+	 * @param int    $timeout     Request timeout in seconds.
+	 * @param bool   $expect_json Whether to request application/json output.
+	 * @return string|WP_Error
+	 */
+	private function request_gemini_generate_content( $api_key, $model, $system, $user, $timeout = 60, $expect_json = true ) {
+		$resolved_model = ( '' !== trim( (string) $model ) && false !== stripos( (string) $model, 'gemini' ) )
+			? trim( (string) $model )
+			: 'gemini-3.5-flash-lite';
+		$url            = sprintf(
+			'https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s',
+			rawurlencode( $resolved_model ),
+			rawurlencode( (string) $api_key )
+		);
+
+		$gen_cfg = array( 'temperature' => 0.5 );
+		if ( $expect_json ) {
+			$gen_cfg['responseMimeType'] = 'application/json';
+		}
+
+		$payload = wp_json_encode(
+			array(
+				'systemInstruction' => array(
+					'parts' => array( array( 'text' => (string) $system ) ),
+				),
+				'contents'          => array(
+					array( 'parts' => array( array( 'text' => (string) $user ) ) ),
+				),
+				'generationConfig'  => $gen_cfg,
+			)
+		);
+
+		$transient_codes = array( 429, 500, 502, 503, 504 );
+		$last_err        = null;
+
+		for ( $attempt = 0; $attempt < 2; $attempt++ ) {
+			if ( 1 === $attempt && ! defined( 'SEO_WEB_TEST_MODE' ) ) {
+				usleep( 1200000 );
+			}
+
+			$res = wp_remote_post(
+				$url,
+				array(
+					'timeout' => max( 15, intval( $timeout ) ),
+					'headers' => array( 'Content-Type' => 'application/json' ),
+					'body'    => $payload,
+				)
+			);
+
+			if ( is_wp_error( $res ) ) {
+				$last_err = new WP_Error( 'gemini_http_error', 'Gemini (' . $resolved_model . '): ' . $res->get_error_message() );
+				continue;
+			}
+
+			$code = (int) wp_remote_retrieve_response_code( $res );
+			$body = json_decode( wp_remote_retrieve_body( $res ), true );
+			if ( 200 !== $code ) {
+				$err_msg  = trim( (string) ( $body['error']['message'] ?? '' ) );
+				$last_err = new WP_Error(
+					'gemini_api_error',
+					sprintf( 'Gemini HTTP %1$d (%2$s)%3$s', $code, $resolved_model, '' !== $err_msg ? ': ' . $err_msg : '' )
+				);
+				if ( 0 === $attempt && in_array( $code, $transient_codes, true ) ) {
+					continue;
+				}
+				return $last_err;
+			}
+
+			$text = trim( (string) ( $body['candidates'][0]['content']['parts'][0]['text'] ?? '' ) );
+			if ( '' === $text ) {
+				return new WP_Error( 'gemini_empty', sprintf( 'Gemini (%s) trả về nội dung trống.', $resolved_model ) );
+			}
+
+			return $text;
+		}
+
+		return $last_err ? $last_err : new WP_Error( 'gemini_unknown_error', 'Gemini lỗi không xác định.' );
+	}
+
+	/**
+	 * Convert raw AI output (JSON or fallback HTML) into standardized Gutenberg payload,
+	 * enforcing 1,000-1,200 clean words with at most 1 AI refinement pass.
+	 *
+	 * @param string $raw_text     AI response body.
+	 * @param array  $item         Queue item.
+	 * @param array  $settings     Blog settings.
+	 * @param string $source_label Source label for queue logging.
+	 * @param array  $refine_ctx   Optional AI context { provider, model, api_key } for 1-pass length refinement.
+	 * @return array
+	 */
+	private function build_payload_from_ai_response( $raw_text, array $item, array $settings, $source_label, array $refine_ctx = array() ) {
+		$audit_out  = array();
+		$content    = $this->build_gutenberg_content_from_raw( $raw_text, $item, $audit_out );
+		$word_count = $this->count_clean_article_words( $content );
+
+		$repair_issues = $this->extract_repairable_audit_issues( $audit_out, $word_count );
+		if ( ! empty( $refine_ctx['provider'] ) && ! empty( $refine_ctx['api_key'] ) && ! empty( $repair_issues ) ) {
+			$refined_raw = $this->refine_ai_article_length( $raw_text, $word_count, $item, $refine_ctx, $repair_issues );
+			if ( is_wp_error( $refined_raw ) ) {
+				return $refined_raw;
+			}
+			if ( '' !== trim( (string) $refined_raw ) ) {
+				$refined_notes   = array();
+				$refined_content = $this->build_gutenberg_content_from_raw( $refined_raw, $item, $refined_notes );
+				$refined_words   = $this->count_clean_article_words( $refined_content );
+				if ( $refined_words >= 900 || count( $refined_notes ) <= count( $audit_out ) ) {
+					$content    = $refined_content;
+					$audit_out  = $refined_notes;
+					$word_count = $refined_words;
+				}
+			}
+		}
+
+		$clean_title      = $this->clean_plain_seo_text( $item['title'] ?? '' );
+		$clean_focus_kw   = $this->clean_plain_seo_text( ! empty( $item['focus_keyword'] ) ? $item['focus_keyword'] : $clean_title );
+		$custom_meta_desc = $this->clean_plain_seo_text( $item['meta_description'] ?? '' );
+		$auto_desc        = $this->fit_meta_description( wp_strip_all_tags( $content ), $clean_focus_kw );
+		$final_desc       = '' !== $custom_meta_desc ? $custom_meta_desc : $auto_desc;
+
+		return array(
+			'title'         => $clean_title,
+			'slug'          => sanitize_title( '' !== $clean_focus_kw ? $clean_focus_kw : $clean_title ),
+			'content'       => $content,
+			'excerpt'       => $final_desc,
+			'status'        => $settings['publish_status'] ?? 'draft',
+			'source_label'  => $source_label,
+			'quality_notes' => $audit_out,
+			'seo_meta'      => array(
+				'rank_math_title'         => $clean_title,
+				'rank_math_description'   => $final_desc,
+				'rank_math_focus_keyword' => $clean_focus_kw,
+			),
+		);
+	}
+
+	/**
+	 * Identify critical quality/SEO/length gaps eligible for 1-pass targeted AI repair.
+	 *
+	 * @param string[] $audit_notes Audit notes from audit_content_quality().
+	 * @param int      $word_count  Measured clean word count.
+	 * @return string[]
+	 */
+	private function extract_repairable_audit_issues( array $audit_notes, $word_count ) {
+		$issues = array();
+		if ( $word_count < 980 ) {
+			$issues[] = sprintf( 'Word count is %d words (below 1,000-word minimum). Expand H2 sections/subsections to reach 1,000 - 1,200 words.', $word_count );
+		} elseif ( $word_count > 1800 ) {
+			$issues[] = sprintf( 'Word count is %d words (excessively long). Tighten verbose paragraphs to ~1,050 - 1,350 words.', $word_count );
+		}
+
+		foreach ( $audit_notes as $note ) {
+			if ( false !== strpos( $note, 'Thiếu giá USD' ) ) {
+				$issues[] = 'Missing USD pricing: add an Est. Cost (USD) column (e.g., $25 - $45 USD) inside the wp:table placed in the Logistics/Pricing/Comparison H2 section.';
+			} elseif ( false !== strpos( $note, 'Wikipedia' ) ) {
+				$issues[] = 'Missing Wikipedia outbound link: include 1-2 natural dofollow <a href="https://en.wikipedia.org/wiki/..."> links inside body paragraphs (never inside GEO summary).';
+			} elseif ( false !== strpos( $note, 'Mật độ Focus Keyword' ) && false !== strpos( $note, 'thấp' ) ) {
+				$issues[] = 'Focus Keyword density is below 0.8%: weave the exact Focus Keyword naturally into 2-3 H2 headings/openers and 2-3 FAQ answers to hit 0.8% - 1.5%.';
+			}
+		}
+
+		return $issues;
+	}
+
+	/**
+	 * Run 1 focused AI revision pass when generated draft fails length, USD, Wikipedia, or low keyword density checks.
+	 *
+	 * @param string   $raw_text      Previous AI JSON/HTML draft.
+	 * @param int      $word_count    Measured clean word count.
+	 * @param array    $item          Queue item context.
+	 * @param array    $refine_ctx    Provider, model, api_key.
+	 * @param string[] $repair_issues Specific issues to fix.
+	 * @return string|WP_Error
+	 */
+	private function refine_ai_article_length( $raw_text, $word_count, array $item, array $refine_ctx, array $repair_issues = array() ) {
+		if ( empty( $repair_issues ) ) {
+			$repair_issues[] = $word_count < 1000
+				? sprintf( 'Currently %d words (below 1,000-word minimum). Expand H2 sections to reach 1,000 - 1,200 words.', $word_count )
+				: sprintf( 'Currently %d words (excessively long). Tighten to 1,000 - 1,400 words.', $word_count );
+		}
+
+		$sys = 'You are an SEO editor. Return ONLY a single valid JSON object matching {overview, quick_facts, sections[{heading, ai_summary, paragraphs, table, subsections, list}], faqs[5], conclusion}. Keep every ai_summary strictly 2 sentences totaling 45-55 words, use ASCII "-" only, and keep body paragraphs 2-4 sentences.';
+		$usr = sprintf(
+			"Fix ONLY the listed issues for Focus Keyword \"%s\" while preserving all valid facts and structure:\n- %s\n\nCurrent Draft:\n%s",
+			(string) ( $item['focus_keyword'] ?? ( $item['title'] ?? '' ) ),
+			implode( "\n- ", $repair_issues ),
+			mb_substr( (string) $raw_text, 0, 12000, 'UTF-8' )
+		);
+
+		if ( 'gemini' === $refine_ctx['provider'] ) {
+			return $this->request_gemini_generate_content( $refine_ctx['api_key'], $refine_ctx['model'], $sys, $usr, 45, true );
+		}
 
 		$res = wp_remote_post(
-			$url,
+			'https://api.openai.com/v1/chat/completions',
 			array(
 				'timeout' => 45,
-				'headers' => array( 'Content-Type' => 'application/json' ),
+				'headers' => array(
+					'Authorization' => 'Bearer ' . $refine_ctx['api_key'],
+					'Content-Type'  => 'application/json',
+				),
 				'body'    => wp_json_encode(
 					array(
-						'systemInstruction' => array(
-							'parts' => array( array( 'text' => $prompts['system'] ) ),
-						),
-						'contents'          => array(
-							array( 'parts' => array( array( 'text' => $prompts['user'] ) ) ),
+						'model'    => $refine_ctx['model'],
+						'messages' => array(
+							array( 'role' => 'system', 'content' => $sys ),
+							array( 'role' => 'user', 'content' => $usr ),
 						),
 					)
 				),
 			)
 		);
-
 		if ( is_wp_error( $res ) || 200 !== (int) wp_remote_retrieve_response_code( $res ) ) {
-			return new WP_Error( 'gemini_failed', __( 'Gemini API lỗi, chuyển sang bản nháp SEO chuẩn.', 'seo-web' ) );
+			return new WP_Error( 'refine_failed', 'Length refine failed' );
 		}
-
 		$body = json_decode( wp_remote_retrieve_body( $res ), true );
-		$html = trim( (string) ( $body['candidates'][0]['content']['parts'][0]['text'] ?? '' ) );
-		$html = preg_replace( '/^```html\s*|\s*```$/i', '', $html );
-		if ( '' === trim( (string) $html ) ) {
-			return new WP_Error( 'gemini_empty', __( 'Gemini trả về nội dung trống.', 'seo-web' ) );
+		return trim( (string) ( $body['choices'][0]['message']['content'] ?? '' ) );
+	}
+
+	/**
+	 * Parse AI raw text (JSON preferred, HTML fallback) and render strict Gutenberg blocks.
+	 *
+	 * @param string $raw_text      Raw AI output.
+	 * @param array  $item          Queue item context.
+	 * @param array  $quality_notes Optional reference array receiving post-processing quality audit notes.
+	 * @return string
+	 */
+	public function build_gutenberg_content_from_raw( $raw_text, array $item, array &$quality_notes = array() ) {
+		$decoded = $this->decode_ai_json_payload( $raw_text );
+		if ( is_array( $decoded ) && ( ! empty( $decoded['overview'] ) || ! empty( $decoded['sections'] ) ) ) {
+			$structured = $decoded;
+		} else {
+			$structured = $this->parse_html_to_structured( (string) $raw_text, $item );
 		}
 
-		$focus_kw         = (string) ( $item['focus_keyword'] ?: $item['title'] );
-		$custom_meta_desc = trim( (string) ( $item['meta_description'] ?? '' ) );
-		$auto_desc        = wp_trim_words( wp_strip_all_tags( $html ), 24 );
+		$normalized = $this->normalize_structured_article( $structured, $item );
+		$normalized = $this->trim_article_to_word_ceiling( $normalized, $item, 1800 );
+		$content    = $this->assemble_gutenberg_post_content( $normalized, $item );
+		if ( class_exists( 'SEO_Web_Blog_Sanitizer' ) ) {
+			$content = SEO_Web_Blog_Sanitizer::sanitize( $content );
+		}
+		$focus_kw      = $this->clean_plain_seo_text( ! empty( $item['focus_keyword'] ) ? $item['focus_keyword'] : ( $item['title'] ?? '' ) );
+		$site_url      = (string) ( $item['target_site_url'] ?? '' );
+		$quality_notes = $this->audit_content_quality( $normalized, $focus_kw, $content, $site_url );
+		return $content;
+	}
+
+	/**
+	 * Extract JSON article object from AI response, tolerating code fences or brief surrounding text.
+	 *
+	 * @param string $raw_text Raw AI text.
+	 * @return array|null
+	 */
+	private function decode_ai_json_payload( $raw_text ) {
+		$cleaned = trim( (string) $raw_text );
+		$cleaned = (string) preg_replace( '/^```(?:json|html)?\s*|\s*```$/i', '', $cleaned );
+		$decoded = json_decode( $cleaned, true );
+		if ( is_array( $decoded ) ) {
+			return $decoded;
+		}
+
+		$start = strpos( $cleaned, '{' );
+		$end   = strrpos( $cleaned, '}' );
+		if ( false !== $start && false !== $end && $end > $start ) {
+			$sub     = substr( $cleaned, $start, $end - $start + 1 );
+			$decoded = json_decode( $sub, true );
+			if ( is_array( $decoded ) ) {
+				return $decoded;
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * Parse HTML article response into the canonical structured article array as fallback.
+	 *
+	 * @param string $raw_html Raw HTML response.
+	 * @param array  $item     Queue item context.
+	 * @return array
+	 */
+	private function parse_html_to_structured( $raw_html, array $item ) {
+		$html = trim( (string) preg_replace( '/^```(?:html|json)?\s*|\s*```$/i', '', (string) $raw_html ) );
+		$html = (string) preg_replace( '#<!--\s*/?wp:[^>]*-->#', '', $html );
+		$html = (string) preg_replace( '#<h1\b[^>]*>.*?</h1>#is', '', $html );
+		$html = str_ireplace( '[vm_table_of_content]', '', $html );
+
+		$focus_kw = $this->clean_plain_seo_text( ! empty( $item['focus_keyword'] ) ? $item['focus_keyword'] : ( $item['title'] ?? '' ) );
+		$out      = array(
+			'overview'    => '',
+			'quick_facts' => array(),
+			'sections'    => array(),
+			'faqs'        => array(),
+			'conclusion'  => '',
+		);
+
+		$parts = preg_split( '#(<h2\b[^>]*>.*?</h2>)#is', $html, -1, PREG_SPLIT_DELIM_CAPTURE );
+		if ( is_array( $parts ) && ! empty( $parts[0] ) ) {
+			if ( preg_match( '#<p\b[^>]*>(.*?)</p>#is', $parts[0], $p_match ) ) {
+				$out['overview'] = trim( (string) $p_match[1] );
+			}
+			if ( empty( $out['overview'] ) ) {
+				$plain = $this->clean_plain_seo_text( $parts[0] );
+				if ( '' !== $plain ) {
+					$out['overview'] = $plain;
+				}
+			}
+			if ( preg_match_all( '#<li\b[^>]*>(.*?)</li>#is', $parts[0], $qf_pre ) ) {
+				foreach ( $qf_pre[1] as $li ) {
+					$li_clean = trim( (string) $li );
+					if ( '' !== $this->clean_plain_seo_text( $li_clean ) ) {
+						$out['quick_facts'][] = $li_clean;
+					}
+				}
+			}
+		}
+
+		$count_parts = is_array( $parts ) ? count( $parts ) : 0;
+		for ( $i = 1; $i < $count_parts; $i += 2 ) {
+			$h2_tag = (string) ( $parts[ $i ] ?? '' );
+			$body   = (string) ( $parts[ $i + 1 ] ?? '' );
+			$h2_txt = $this->clean_plain_seo_text( $h2_tag );
+			$h2_low = strtolower( trim( (string) preg_replace( '/^\d+\.\s*/', '', $h2_txt ) ) );
+
+			if ( 'quick facts' === $h2_low || 0 === strpos( $h2_low, 'quick facts' ) ) {
+				if ( preg_match_all( '#<li\b[^>]*>(.*?)</li>#is', $body, $qf_matches ) ) {
+					foreach ( $qf_matches[1] as $li ) {
+						$li_clean = trim( (string) $li );
+						if ( '' !== $this->clean_plain_seo_text( $li_clean ) ) {
+							$out['quick_facts'][] = $li_clean;
+						}
+					}
+				}
+				continue;
+			}
+
+			if ( 'frequently asked questions' === $h2_low || 0 === strpos( $h2_low, 'frequently asked questions' ) || 'faq' === $h2_low || 'faqs' === $h2_low ) {
+				$faq_chunks = preg_split( '#(<h3\b[^>]*>.*?</h3>|<h4\b[^>]*>.*?</h4>)#is', $body, -1, PREG_SPLIT_DELIM_CAPTURE );
+				if ( is_array( $faq_chunks ) && count( $faq_chunks ) > 1 ) {
+					for ( $f = 1; $f < count( $faq_chunks ); $f += 2 ) {
+						$q = $this->clean_plain_seo_text( preg_replace( '/^\d+\.\d+\.\s*/', '', $faq_chunks[ $f ] ) );
+						$a = $this->clean_plain_seo_text( $faq_chunks[ $f + 1 ] ?? '' );
+						if ( '' !== $q && '' !== $a ) {
+							$out['faqs'][] = array( 'question' => $q, 'answer' => $a );
+						}
+					}
+				}
+				continue;
+			}
+
+			if ( 'conclusion' === $h2_low || 0 === strpos( $h2_low, 'conclusion' ) ) {
+				if ( preg_match_all( '#<p\b[^>]*>(.*?)</p>#is', $body, $c_matches ) ) {
+					$out['conclusion'] = trim( implode( ' ', $c_matches[1] ) );
+				} else {
+					$out['conclusion'] = $this->clean_plain_seo_text( $body );
+				}
+				continue;
+			}
+
+			$sec      = array(
+				'heading'     => $h2_txt,
+				'ai_summary'  => '',
+				'paragraphs'  => array(),
+				'table'       => null,
+				'subsections' => array(),
+				'list'        => array(),
+			);
+			$h3_split = preg_split( '#(<h3\b[^>]*>.*?</h3>)#is', $body, -1, PREG_SPLIT_DELIM_CAPTURE );
+			if ( is_array( $h3_split ) ) {
+				$intro_html = (string) ( $h3_split[0] ?? '' );
+				if ( preg_match( '#<table\b[^>]*>(.*?)</table>#is', $intro_html, $tbl_match ) ) {
+					$sec['table'] = $this->parse_html_table_element( $tbl_match[0] );
+				}
+				if ( preg_match_all( '#<p\b[^>]*>(.*?)</p>#is', $intro_html, $pm ) ) {
+					$intro_ps = array_values( array_filter( array_map( 'trim', $pm[1] ) ) );
+					if ( ! empty( $intro_ps ) ) {
+						$sec['ai_summary'] = array_shift( $intro_ps );
+						$sec['paragraphs'] = $intro_ps;
+					}
+				}
+				if ( preg_match_all( '#<li\b[^>]*>(.*?)</li>#is', $intro_html, $lm ) ) {
+					$sec['list'] = array_values( array_filter( array_map( 'trim', $lm[1] ) ) );
+				}
+				for ( $j = 1; $j < count( $h3_split ); $j += 2 ) {
+					$sub_h = $this->clean_plain_seo_text( $h3_split[ $j ] ?? '' );
+					$sub_b = (string) ( $h3_split[ $j + 1 ] ?? '' );
+					$sub_p = array();
+					$sub_l = array();
+					if ( empty( $sec['table'] ) && preg_match( '#<table\b[^>]*>(.*?)</table>#is', $sub_b, $st_match ) ) {
+						$sec['table'] = $this->parse_html_table_element( $st_match[0] );
+					}
+					if ( preg_match_all( '#<p\b[^>]*>(.*?)</p>#is', $sub_b, $spm ) ) {
+						$sub_p = array_values( array_filter( array_map( 'trim', $spm[1] ) ) );
+					}
+					if ( preg_match_all( '#<li\b[^>]*>(.*?)</li>#is', $sub_b, $slm ) ) {
+						$sub_l = array_values( array_filter( array_map( 'trim', $slm[1] ) ) );
+					}
+					if ( '' !== $sub_h && ( ! empty( $sub_p ) || ! empty( $sub_l ) ) ) {
+						$sec['subsections'][] = array(
+							'heading'    => $sub_h,
+							'paragraphs' => $sub_p,
+							'list'       => $sub_l,
+						);
+					}
+				}
+			}
+
+			if ( empty( $sec['ai_summary'] ) && empty( $sec['paragraphs'] ) && empty( $sec['subsections'] ) ) {
+				$sec['ai_summary'] = sprintf( 'Planning %s smoothly starts with checking realistic local timings, neighborhood routes, and seasonal conditions across Vietnam. Using verified schedules helps international travelers avoid rushed connections and focus on practical daily experiences.', $focus_kw );
+			}
+			$out['sections'][] = $sec;
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Extract structured headers and body rows from an HTML <table> fragment.
+	 *
+	 * @param string $table_html Raw HTML table.
+	 * @return array|null
+	 */
+	private function parse_html_table_element( $table_html ) {
+		$caption = '';
+		if ( preg_match( '#<figcaption\b[^>]*>(.*?)</figcaption>#is', (string) $table_html, $cap_m ) ) {
+			$caption = $this->clean_plain_seo_text( $cap_m[1] );
+		} elseif ( preg_match( '#<caption\b[^>]*>(.*?)</caption>#is', (string) $table_html, $cap_m ) ) {
+			$caption = $this->clean_plain_seo_text( $cap_m[1] );
+		}
+
+		if ( ! preg_match_all( '#<tr\b[^>]*>(.*?)</tr>#is', (string) $table_html, $tr_matches ) ) {
+			return null;
+		}
+
+		$headers = array();
+		$rows    = array();
+		foreach ( $tr_matches[1] as $idx => $tr_inner ) {
+			if ( ! preg_match_all( '#<t[hd]\b[^>]*>(.*?)</t[hd]>#is', $tr_inner, $cell_m ) ) {
+				continue;
+			}
+			$cells = array_map(
+				function ( $c ) {
+					return $this->clean_plain_seo_text( $c );
+				},
+				$cell_m[1]
+			);
+			$cells = array_values( array_filter( $cells, function ( $c ) { return '' !== $c; } ) );
+			if ( count( $cells ) < 2 ) {
+				continue;
+			}
+			if ( empty( $headers ) && ( 0 === $idx || false !== stripos( $tr_inner, '<th' ) ) ) {
+				$headers = $cells;
+			} else {
+				$rows[] = $cells;
+			}
+		}
+
+		if ( empty( $headers ) || count( $rows ) < 1 ) {
+			return null;
+		}
+
 		return array(
-			'title'        => $item['title'],
-			'content'      => $html,
-			'excerpt'      => '' !== $custom_meta_desc ? $custom_meta_desc : wp_trim_words( wp_strip_all_tags( $html ), 28 ),
-			'status'       => $settings['publish_status'] ?? 'draft',
-			'source_label' => 'Gemini (' . $model . ')',
-			'seo_meta'     => array(
-				'rank_math_title'         => $item['title'],
-				'rank_math_description'   => '' !== $custom_meta_desc ? $custom_meta_desc : $auto_desc,
-				'rank_math_focus_keyword' => $focus_kw,
+			'caption' => $caption,
+			'headers' => $headers,
+			'rows'    => $rows,
+		);
+	}
+
+	/**
+	 * Build fallback structured article matching our 9-block Gutenberg template + 4 content standards.
+	 *
+	 * @param array  $item     Queue item.
+	 * @param string $focus_kw Resolved focus keyword.
+	 * @return array
+	 */
+	private function build_fallback_structured_article( array $item, $focus_kw ) {
+		$clean_kw = $this->clean_plain_seo_text( $focus_kw );
+		$sec_kws  = $this->clean_plain_seo_text( $item['secondary_keywords'] ?? '' );
+		$intent   = $this->clean_plain_seo_text( ! empty( $item['search_intent'] ) ? $item['search_intent'] : 'Informational' );
+		$cluster  = $this->clean_plain_seo_text( $item['topic_cluster'] ?? '' );
+		$ctype    = $this->clean_plain_seo_text( $item['content_type'] ?? '' );
+		$audience = 'International travelers preparing to visit Vietnam';
+		$lp_url   = ! empty( $item['related_landing_page'] ) ? esc_url_raw( (string) $item['related_landing_page'] ) : '';
+		if ( '' === $lp_url && ! empty( $item['verified_internal_links'][0]['url'] ) ) {
+			$lp_url = esc_url_raw( (string) $item['verified_internal_links'][0]['url'] );
+		}
+
+		$facts   = array();
+		$facts[] = '<strong>Focus Keyword:</strong> ' . esc_html( $clean_kw );
+		$facts[] = '<strong>Target Audience:</strong> ' . esc_html( $audience );
+		$facts[] = '<strong>Search Intent:</strong> ' . esc_html( $intent );
+		$facts[] = '<strong>Language:</strong> English';
+		$facts[] = '<strong>Local Currency Standard:</strong> VND (cash & mobile payments widely used)';
+		if ( '' !== $cluster ) {
+			$facts[] = '<strong>Topic Cluster:</strong> ' . esc_html( $cluster );
+		}
+		if ( '' !== $ctype ) {
+			$facts[] = '<strong>Content Format:</strong> ' . esc_html( $ctype );
+		}
+		if ( '' !== $lp_url ) {
+			$facts[] = '<strong>Related Guide:</strong> <a href="' . esc_url( $lp_url ) . '">' . esc_html( $lp_url ) . '</a>';
+		}
+
+		// Standard 1: Direct 3-sentence Overview using Focus Keyword + concrete facts from Editorial Notes (no fluff).
+		$raw_notes = $this->clean_plain_seo_text( $item['notes'] ?? '' );
+		if ( '' !== $raw_notes ) {
+			$note_snippet = rtrim( mb_substr( $raw_notes, 0, 140, 'UTF-8' ), ".,;:- " );
+			$overview     = sprintf(
+				'%1$s centers on practical logistics and key local highlights: %2$s. Travelers visiting Vietnam get clearer routing when timing, transport access, and VND payment expectations are confirmed upfront. The breakdown below organizes verified steps, comparisons, and FAQs so you can act right away.',
+				esc_html( $clean_kw ),
+				esc_html( $note_snippet )
+			);
+		} else {
+			$area_ctx = '' !== $cluster ? $cluster : 'Vietnam';
+			$overview = sprintf(
+				'%1$s across %2$s works best when you align your arrival timing, neighborhood transport, and seasonal weather expectations early. First-time international travelers save hours and avoid unexpected VND surcharges by grouping nearby stops into a single half-day route. Below are the verified logistics, a side-by-side comparison table, and practical FAQs to plan your visit.',
+				esc_html( $clean_kw ),
+				esc_html( $area_ctx )
+			);
+		}
+
+		$sections = array(
+			array(
+				'heading'     => sprintf( '1. Understanding %s in Context', $clean_kw ),
+				// Standard 2: Direct 40-60 word GEO summary directly beneath H2.
+				'ai_summary'  => sprintf(
+					'%s shapes how smoothly you move between attractions, meals, and nearby towns in Vietnam. Most first-time international visitors benefit from checking opening schedules early, grouping stops by district, and carrying small VND notes for local purchases rather than cramming tight transfers.',
+					esc_html( $clean_kw )
+				),
+				'paragraphs'  => array(
+					sprintf( 'Understanding the neighborhood context around %s prevents common backtracking across busy streets. For example, starting earlier in the morning keeps walking routes quieter, cooler, and far more predictable for first-time guests.', esc_html( $clean_kw ) ),
+					sprintf( 'Many international visitors underestimate how local meal breaks and midday heat affect daily routes around %s. Planning two focused clusters per day rather than five scattered stops keeps energy high and lets you experience local life naturally.', esc_html( $clean_kw ) ),
+				),
+				'subsections' => array(
+					array(
+						'heading'    => sprintf( '1.1. Why %s matters for your Vietnam trip', $clean_kw ),
+						'paragraphs' => array(
+							sprintf( 'Focusing early on %s saves valuable travel time and removes last-minute guesswork. Travelers who group nearby stops logically enjoy calmer pacing without overpaying for hurried cross-town rides in VND.', esc_html( $clean_kw ) ),
+							'For instance, pairing a morning cultural walk with a nearby riverside lunch lets you explore without rushing back to your hotel in peak traffic.',
+						),
+					),
+					array(
+						'heading'    => '1.2. Key local details to keep in mind',
+						'paragraphs' => array(
+							'' !== $sec_kws
+								? sprintf( 'Practical stops and details closely tied to your route often include %s. Double-checking seasonal weather patterns and official opening hours keeps each transition comfortable on foot or by private transfer.', esc_html( $sec_kws ) )
+								: sprintf( 'Seasonal heat, sudden tropical showers, and late-afternoon rush hours all influence %s. Checking verified local conditions the evening before makes day-of decisions effortless.', esc_html( $clean_kw ) ),
+							'Keeping offline map pins saved on your phone also helps if cellular signal weakens inside older narrow lanes or rural stretches.',
+						),
+					),
+				),
+			),
+			array(
+				'heading'     => '2. Practical Tips & Planning Comparison',
+				// Standard 2: Direct 40-60 word GEO summary directly beneath H2.
+				'ai_summary'  => sprintf(
+					'Preparing ahead for %s means matching your itinerary pace to seasonal weather, verifying current local regulations, and keeping flexible buffer time between stops. Comparing key planning factors side by side below helps international travelers choose practical daily routines without relying on guesswork.',
+					esc_html( $clean_kw )
+				),
+				'paragraphs'  => array(
+					sprintf( 'A reliable habit when planning %s is leaving 30 to 45 minutes of breathing room between major activities. That simple margin absorbs unexpected traffic delays, relaxed Vietnamese coffee breaks, or longer photo stops.', esc_html( $clean_kw ) ),
+					'Using the structured snapshot below makes it easier to balance comfort, local etiquette, and realistic transport pacing before booking accommodations or tours.',
+				),
+				// Standard 3: Original comparison table using verified qualitative planning dimensions (no fabricated numbers).
+				'table'       => array(
+					'caption' => sprintf( 'Practical Planning Snapshot for %s', $clean_kw ),
+					'headers' => array( 'Planning Factor', 'Practical Recommendation', 'Traveler Impact' ),
+					'rows'    => array(
+						array( 'Daily Timing', 'Start outdoor stops early morning or late afternoon', 'Avoids midday heat and peak tour-bus crowds' ),
+						array( 'Payments & Budget', 'Keep small VND denominations alongside cards', 'Simplifies local stalls, tips, and entrance desks' ),
+						array( 'Route Pacing', 'Cluster 2 to 3 nearby stops per half-day', 'Reduces cross-town transit and fatigue' ),
+						array( 'Schedule Checks', 'Verify official local hours before departure', 'Prevents unexpected holiday or weather closures' ),
+					),
+				),
+				'subsections' => array(
+					array(
+						'heading'    => '2.1. Preparing ahead of time',
+						'paragraphs' => array(
+							'Confirm official opening rules, seasonal forecasts, and modest dress guidelines before locking in intercity transfers. Carrying small VND bills alongside a backup bank card speeds up local purchases at family-run shops.',
+							'If you are traveling during major Vietnamese public holidays, confirm transport availability early since domestic demand rises noticeably across coastal and heritage hubs.',
+						),
+					),
+					array(
+						'heading'    => '2.2. Choosing the right pace for your trip',
+						'paragraphs' => array(
+							'Prioritize a balanced rhythm tailored to your travel style instead of chasing every checklist highlight in one afternoon. Leaving one flexible window in your schedule often leads to the most memorable neighborhood discoveries.',
+							'Couples, solo travelers, and multi-generation families all benefit from scheduling heavier walking blocks before noon.',
+						),
+					),
+				),
+			),
+			array(
+				'heading'     => sprintf( '3. On-the-Ground Etiquette & Logistics for %s', $clean_kw ),
+				// Standard 2: Direct 40-60 word GEO summary directly beneath H2.
+				'ai_summary'  => sprintf(
+					'Navigating local customs and transport smoothly around %s comes down to courteous communication, clear payment habits in VND, and realistic expectations during peak weather months. Following straightforward etiquette guidelines builds warm interactions with local hosts and keeps daily logistics predictable throughout your trip.',
+					esc_html( $clean_kw )
+				),
+				'paragraphs'  => array(
+					sprintf( 'A practical example when arranging local rides or guided walks for %s is confirming the exact pickup pin and currency in VND beforehand. Clear confirmation up front avoids misunderstandings once you arrive at busy junctions.', esc_html( $clean_kw ) ),
+				),
+				'subsections' => array(
+					array(
+						'heading'    => '3.1. Local communication and respectful habits',
+						'paragraphs' => array(
+							'A friendly greeting and unhurried tone go a long way when asking for directions or dining recommendations in Vietnam. When visiting historic homes, temples, or community spaces, dress respectfully with covered shoulders and knees.',
+							'Always ask politely before taking close-up portraits of vendors or artisans at work.',
+						),
+					),
+					array(
+						'heading'    => '3.2. Smart backup plans for weather shifts',
+						'paragraphs' => array(
+							'Tropical rain showers can arrive quickly depending on the season, so pack a compact rain jacket and breathable walking shoes. Having one indoor museum, cooking class, or covered market saved nearby turns sudden rain into an easy itinerary pivot.',
+							'Reviewing next-day forecasts each evening keeps your outdoor plans adaptable without stress.',
+						),
+					),
+				),
 			),
 		);
+
+		$conclusion = '' !== $lp_url
+			? sprintf(
+				'With thoughtful preparation, exploring %1$s becomes one of the easiest parts of your Vietnam itinerary. Browse our related guide on %2$s when you are ready to finalize your next route.',
+				esc_html( $clean_kw ),
+				'<a href="' . esc_url( $lp_url ) . '">' . esc_html( $clean_kw ) . '</a>'
+			)
+			: sprintf(
+				'With the right preparation, %s fits naturally into a relaxed and memorable Vietnam journey. Save these practical notes and review local timings shortly before departure.',
+				esc_html( $clean_kw )
+			);
+
+		return array(
+			'overview'    => $overview,
+			'quick_facts' => $facts,
+			'sections'    => $sections,
+			'faqs'        => $this->build_fallback_faqs( $clean_kw, $item ),
+			'conclusion'  => $conclusion,
+		);
+	}
+
+	/**
+	 * Guarantee 5 helpful contextual FAQ pairs tailored to Focus Keyword and topic metadata.
+	 *
+	 * @param string $focus_kw      Clean focus keyword.
+	 * @param array  $item          Queue item metadata.
+	 * @param array  $existing_faqs Existing FAQ items parsed from AI.
+	 * @return array
+	 */
+	private function build_fallback_faqs( $focus_kw, array $item, array $existing_faqs = array() ) {
+		$kw      = '' !== $focus_kw ? $focus_kw : 'traveling in Vietnam';
+		$cluster = $this->clean_plain_seo_text( $item['topic_cluster'] ?? '' );
+		$sec_kws = $this->clean_plain_seo_text( $item['secondary_keywords'] ?? '' );
+		$area    = '' !== $cluster ? $cluster : 'your Vietnam';
+
+		$candidates = array(
+			array(
+				'question' => sprintf( 'What should first-time visitors check first about %s?', $kw ),
+				'answer'   => sprintf( 'Start by confirming updated local hours, seasonal weather patterns, and realistic transfer times related to %s before confirming accommodations.', $kw ),
+			),
+			array(
+				'question' => sprintf( 'When is the best time to experience %s?', $kw ),
+				'answer'   => sprintf( 'Shoulder seasons and early morning hours usually offer calmer crowds and cooler walking conditions around %s, though exact timing shifts slightly by region.', $kw ),
+			),
+			array(
+				'question' => sprintf( 'How much time do travelers typically need for %s?', $kw ),
+				'answer'   => sprintf( 'Most visitors comfortably combine %s with nearby stops by leaving flexible buffer time for transport, meals, and unexpected local discoveries.', $kw ),
+			),
+			array(
+				'question' => sprintf( 'How does %s fit into a wider %s itinerary?', $kw, $area ),
+				'answer'   => '' !== $sec_kws
+					? sprintf( 'Pairing %s with connected stops such as %s keeps transit smooth without backtracking across districts.', $kw, $sec_kws )
+					: sprintf( 'Grouping %s with nearby cultural or coastal stops creates a balanced pace without rushing daily travel.', $kw ),
+			),
+			array(
+				'question' => sprintf( 'What common planning mistakes should travelers avoid with %s?', $kw ),
+				'answer'   => sprintf( 'Avoid tightly back-to-back bookings around %s without buffer time for weather, local holidays, or domestic transport schedules.', $kw ),
+			),
+			array(
+				'question' => sprintf( 'Should travelers book or prepare anything in advance for %s?', $kw ),
+				'answer'   => sprintf( 'Checking official rules and reserving peak-season essentials ahead of arrival helps ensure your plans for %s stay stress-free.', $kw ),
+			),
+		);
+
+		$seen = array();
+		$out  = array();
+		foreach ( $existing_faqs as $faq ) {
+			$q = $this->clean_plain_seo_text( $faq['question'] ?? ( $faq['title'] ?? '' ) );
+			$a = $this->clean_plain_seo_text( $faq['answer'] ?? ( $faq['content'] ?? '' ) );
+			if ( '' !== $q && '' !== $a && ! isset( $seen[ strtolower( $q ) ] ) ) {
+				$seen[ strtolower( $q ) ] = true;
+				$out[]                    = array( 'question' => $q, 'answer' => $a );
+			}
+			if ( count( $out ) >= 5 ) {
+				return array_slice( $out, 0, 5 );
+			}
+		}
+
+		foreach ( $candidates as $cand ) {
+			$key = strtolower( $cand['question'] );
+			if ( ! isset( $seen[ $key ] ) ) {
+				$seen[ $key ] = true;
+				$out[]        = $cand;
+			}
+			if ( count( $out ) >= 5 ) {
+				break;
+			}
+		}
+
+		return array_slice( $out, 0, 5 );
+	}
+
+	/**
+	 * Normalize structured article fields so every required Gutenberg section exists cleanly.
+	 *
+	 * @param array $data Raw parsed structured article.
+	 * @param array $item Queue item.
+	 * @return array
+	 */
+	private function normalize_structured_article( array $data, array $item ) {
+		$title    = $this->clean_plain_seo_text( $item['title'] ?? '' );
+		$focus_kw = $this->clean_plain_seo_text( ! empty( $item['focus_keyword'] ) ? $item['focus_keyword'] : $title );
+		$fallback = $this->build_fallback_structured_article( $item, $focus_kw );
+
+		// Standard 1: Direct Overview strictly within first 3 sentences, containing Focus Keyword naturally.
+		$overview = trim( (string) ( $data['overview'] ?? '' ) );
+		if ( '' === $this->clean_plain_seo_text( $overview ) ) {
+			$overview = $fallback['overview'];
+		} else {
+			$overview = $this->trim_overview_sentences( $overview, 3 );
+			if ( '' !== $focus_kw && false === stripos( wp_strip_all_tags( $overview ), $focus_kw ) ) {
+				$overview = sprintf( 'Planning around %s? ', esc_html( $focus_kw ) ) . $overview;
+				$overview = $this->trim_overview_sentences( $overview, 3 );
+			}
+		}
+
+		$quick_facts = array();
+		if ( ! empty( $data['quick_facts'] ) && is_array( $data['quick_facts'] ) ) {
+			foreach ( $data['quick_facts'] as $fact ) {
+				$fact_clean = trim( (string) $fact );
+				if ( '' !== $this->clean_plain_seo_text( $fact_clean ) ) {
+					$quick_facts[] = $fact_clean;
+				}
+			}
+		}
+		if ( empty( $quick_facts ) ) {
+			$quick_facts = $fallback['quick_facts'];
+		}
+
+		$sections     = array();
+		$sec_number   = 1;
+		$split_count  = 0;
+		$has_any_tbl  = false;
+
+		if ( ! empty( $data['sections'] ) && is_array( $data['sections'] ) ) {
+			foreach ( $data['sections'] as $sec ) {
+				if ( ! is_array( $sec ) ) {
+					continue;
+				}
+				$raw_h = $this->clean_plain_seo_text( $sec['heading'] ?? '' );
+				$pure  = trim( (string) preg_replace( '/^\d+\.\s*/', '', $raw_h ) );
+				if ( '' === $pure || $this->is_non_main_drive_h2( $pure ) ) {
+					continue;
+				}
+
+				$raw_paragraphs = array();
+				if ( ! empty( $sec['paragraphs'] ) && is_array( $sec['paragraphs'] ) ) {
+					foreach ( $sec['paragraphs'] as $p ) {
+						if ( '' !== $this->clean_plain_seo_text( $p ) ) {
+							$raw_paragraphs[] = trim( (string) $p );
+						}
+					}
+				}
+
+				// Standard 2: Extract or normalize 40-60 word GEO summary directly below H2.
+				$ai_summary = trim( (string) ( $sec['ai_summary'] ?? ( $sec['summary'] ?? '' ) ) );
+				if ( '' === $this->clean_plain_seo_text( $ai_summary ) && ! empty( $raw_paragraphs ) ) {
+					$ai_summary = array_shift( $raw_paragraphs );
+				}
+				$ai_summary = $this->normalize_geo_summary( $ai_summary, $raw_paragraphs, $pure, $focus_kw );
+
+				// Standard 4: Split long paragraphs for comfortable mobile reading (~3-4 lines).
+				$paragraphs = array();
+				foreach ( $raw_paragraphs as $rp ) {
+					foreach ( $this->split_long_paragraph_for_mobile( $rp, $split_count ) as $short_p ) {
+						$paragraphs[] = $short_p;
+					}
+				}
+
+				$list = array();
+				if ( ! empty( $sec['list'] ) && is_array( $sec['list'] ) ) {
+					foreach ( $sec['list'] as $li ) {
+						if ( '' !== $this->clean_plain_seo_text( $li ) ) {
+							$list[] = trim( (string) $li );
+						}
+					}
+				}
+
+				$table = null;
+				if ( ! empty( $sec['table'] ) && is_array( $sec['table'] ) ) {
+					$table = $this->normalize_table_data( $sec['table'] );
+					if ( null !== $table ) {
+						$has_any_tbl = true;
+					}
+				}
+
+				$subsections = array();
+				if ( ! empty( $sec['subsections'] ) && is_array( $sec['subsections'] ) ) {
+					foreach ( $sec['subsections'] as $sub ) {
+						if ( ! is_array( $sub ) ) {
+							continue;
+						}
+						$sub_h = $this->clean_plain_seo_text( $sub['heading'] ?? '' );
+						$sub_p = array();
+						if ( ! empty( $sub['paragraphs'] ) && is_array( $sub['paragraphs'] ) ) {
+							foreach ( $sub['paragraphs'] as $sp ) {
+								if ( '' !== $this->clean_plain_seo_text( $sp ) ) {
+									foreach ( $this->split_long_paragraph_for_mobile( trim( (string) $sp ), $split_count ) as $short_sp ) {
+										$sub_p[] = $short_sp;
+									}
+								}
+							}
+						}
+						$sub_l = array();
+						if ( ! empty( $sub['list'] ) && is_array( $sub['list'] ) ) {
+							foreach ( $sub['list'] as $sli ) {
+								if ( '' !== $this->clean_plain_seo_text( $sli ) ) {
+									$sub_l[] = trim( (string) $sli );
+								}
+							}
+						}
+						if ( '' !== $sub_h && ( ! empty( $sub_p ) || ! empty( $sub_l ) ) ) {
+							$subsections[] = array(
+								'heading'    => $sub_h,
+								'paragraphs' => $sub_p,
+								'list'       => $sub_l,
+							);
+						}
+					}
+				}
+
+				if ( '' === $ai_summary && empty( $paragraphs ) && empty( $subsections ) && empty( $list ) && null === $table ) {
+					continue;
+				}
+
+				$sections[] = array(
+					'heading'     => $sec_number . '. ' . $pure,
+					'ai_summary'  => $ai_summary,
+					'paragraphs'  => $paragraphs,
+					'table'       => $table,
+					'list'        => $list,
+					'subsections' => $subsections,
+				);
+				++$sec_number;
+			}
+		}
+
+		if ( ! $has_any_tbl && ! empty( $data['table'] ) && is_array( $data['table'] ) && ! empty( $sections ) ) {
+			$top_tbl = $this->normalize_table_data( $data['table'] );
+			if ( null !== $top_tbl ) {
+				$sections[ count( $sections ) - 1 ]['table'] = $top_tbl;
+				$has_any_tbl                                 = true;
+			}
+		}
+
+		if ( empty( $sections ) ) {
+			$sections    = $fallback['sections'];
+			$has_any_tbl = true;
+		}
+
+		// Standard 3: Guarantee at least 1 synthesized comparison/reference table without inventing numbers.
+		if ( ! $has_any_tbl ) {
+			$sections[ count( $sections ) - 1 ]['table'] = $this->synthesize_table_from_article( $sections, $quick_facts, $focus_kw );
+		}
+
+		$raw_faqs = ! empty( $data['faqs'] ) && is_array( $data['faqs'] ) ? $data['faqs'] : array();
+		$faqs     = $this->build_fallback_faqs( $focus_kw, $item, $raw_faqs );
+
+		$raw_conclusion = trim( (string) ( $data['conclusion'] ?? '' ) );
+		if ( '' === $this->clean_plain_seo_text( $raw_conclusion ) ) {
+			$conclusion_parts = array( $fallback['conclusion'] );
+		} else {
+			$conclusion_parts = $this->split_long_paragraph_for_mobile( $raw_conclusion, $split_count );
+		}
+
+		return array(
+			'overview'            => $overview,
+			'quick_facts'         => $quick_facts,
+			'sections'            => $sections,
+			'faqs'                => $faqs,
+			'conclusion'          => implode( "\n\n", $conclusion_parts ),
+			'conclusion_blocks'   => $conclusion_parts,
+			'split_paragraph_cnt' => $split_count,
+		);
+	}
+
+	/**
+	 * Tokenize inline HTML tags, split text cleanly into sentences, and preserve inline links.
+	 *
+	 * @param string $html Input inline paragraph HTML.
+	 * @return string[]
+	 */
+	private function split_sentences_preserving_html( $html ) {
+		$tokens   = array();
+		$idx      = 0;
+		$tokenized = (string) preg_replace_callback(
+			'#<(?:a\b[^>]*>.*?</a>|/?(?:strong|b|em|i)\b[^>]*>)#is',
+			function ( $m ) use ( &$tokens, &$idx ) {
+				$key            = '[[[TAG_' . $idx . ']]]';
+				$tokens[ $key ] = $m[0];
+				++$idx;
+				return $key;
+			},
+			trim( (string) preg_replace( '/\s+/', ' ', (string) $html ) )
+		);
+
+		$raw_sentences = preg_split(
+			'/(?<=[.!?])(?<!\bU\.S\.)(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\bvs\.)(?<!\bDr\.)(?<!\bMr\.)(?<!\bMrs\.)(?<!\ba\.m\.)(?<!\bp\.m\.)\s+(?=[A-Z0-9"\'\(\[])/',
+			$tokenized
+		);
+		if ( ! is_array( $raw_sentences ) || empty( $raw_sentences ) ) {
+			$raw_sentences = array( $tokenized );
+		}
+
+		$out = array();
+		foreach ( $raw_sentences as $s ) {
+			$restored = ! empty( $tokens ) ? strtr( trim( (string) $s ), $tokens ) : trim( (string) $s );
+			if ( '' !== $this->clean_plain_seo_text( $restored ) ) {
+				$out[] = $restored;
+			}
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Trim Overview strictly to the opening $max_sentences sentences (default: 3).
+	 *
+	 * @param string $html          Overview paragraph HTML.
+	 * @param int    $max_sentences Max opening sentences.
+	 * @return string
+	 */
+	private function trim_overview_sentences( $html, $max_sentences = 3 ) {
+		$sentences = $this->split_sentences_preserving_html( $html );
+		if ( count( $sentences ) <= $max_sentences ) {
+			return implode( ' ', $sentences );
+		}
+		return implode( ' ', array_slice( $sentences, 0, $max_sentences ) );
+	}
+
+	/**
+	 * Split paragraphs longer than 4 sentences or ~80 words into mobile-friendly 3-4 line paragraphs.
+	 *
+	 * @param string $html        Paragraph HTML.
+	 * @param int    $split_count Incremented when split occurs.
+	 * @return string[]
+	 */
+	private function split_long_paragraph_for_mobile( $html, &$split_count = 0 ) {
+		$clean = trim( (string) $html );
+		$words = str_word_count( wp_strip_all_tags( $clean ) );
+		$sents = $this->split_sentences_preserving_html( $clean );
+
+		if ( count( $sents ) <= 1 || ( count( $sents ) <= 4 && $words <= 80 ) ) {
+			return array( $clean );
+		}
+
+		$chunks      = array();
+		$curr_sents  = array();
+		$curr_words  = 0;
+		foreach ( $sents as $sent ) {
+			$w = str_word_count( wp_strip_all_tags( $sent ) );
+			if ( ! empty( $curr_sents ) && ( count( $curr_sents ) >= 3 || ( $curr_words + $w ) > 68 ) ) {
+				$chunks[]   = implode( ' ', $curr_sents );
+				$curr_sents = array( $sent );
+				$curr_words = $w;
+			} else {
+				$curr_sents[] = $sent;
+				$curr_words  += $w;
+			}
+		}
+		if ( ! empty( $curr_sents ) ) {
+			$chunks[] = implode( ' ', $curr_sents );
+		}
+
+		if ( count( $chunks ) > 1 ) {
+			++$split_count;
+		}
+		return $chunks;
+	}
+
+	/**
+	 * Keep section GEO AI summary within ~40-60 words cleanly at sentence boundaries when needed.
+	 *
+	 * @param string $ai_summary     Candidate summary text.
+	 * @param array  $raw_paragraphs Remaining section intro paragraphs (passed by ref).
+	 * @param string $section_title  Clean H2 title.
+	 * @param string $focus_kw       Focus keyword.
+	 * @return string
+	 */
+	private function normalize_geo_summary( $ai_summary, array &$raw_paragraphs, $section_title, $focus_kw ) {
+		$summary = trim( (string) $ai_summary );
+		$words   = str_word_count( wp_strip_all_tags( $summary ) );
+
+		if ( '' === $this->clean_plain_seo_text( $summary ) ) {
+			return sprintf(
+				'%s plays an essential role when organizing %s for international visitors in Vietnam. Understanding practical local timing, realistic neighborhood access, and day-to-day expectations ensures you enjoy this part of your itinerary comfortably without unnecessary delays or last-minute changes.',
+				esc_html( $section_title ),
+				esc_html( $focus_kw )
+			);
+		}
+
+		if ( $words < 38 && ! empty( $raw_paragraphs ) ) {
+			$next_sents = $this->split_sentences_preserving_html( (string) $raw_paragraphs[0] );
+			$taken      = 0;
+			while ( $taken < count( $next_sents ) && $words < 45 ) {
+				$cand_w = str_word_count( wp_strip_all_tags( $next_sents[ $taken ] ) );
+				if ( $words + $cand_w > 64 ) {
+					break;
+				}
+				$summary .= ' ' . $next_sents[ $taken ];
+				$words   += $cand_w;
+				++$taken;
+			}
+			if ( $taken > 0 ) {
+				$remaining = array_slice( $next_sents, $taken );
+				if ( empty( $remaining ) ) {
+					array_shift( $raw_paragraphs );
+				} else {
+					$raw_paragraphs[0] = implode( ' ', $remaining );
+				}
+			}
+		} elseif ( $words > 68 ) {
+			$sents = $this->split_sentences_preserving_html( $summary );
+			if ( count( $sents ) > 1 ) {
+				$kept   = array();
+				$kept_w = 0;
+				$rest   = array();
+				foreach ( $sents as $s ) {
+					$sw = str_word_count( wp_strip_all_tags( $s ) );
+					if ( empty( $kept ) || ( $kept_w + $sw <= 62 ) ) {
+						$kept[]  = $s;
+						$kept_w += $sw;
+					} else {
+						$rest[] = $s;
+					}
+				}
+				if ( ! empty( $rest ) && $kept_w >= 30 ) {
+					$summary = implode( ' ', $kept );
+					array_unshift( $raw_paragraphs, implode( ' ', $rest ) );
+				}
+			}
+		}
+
+		return trim( $summary );
+	}
+
+	/**
+	 * Validate and normalize table structure (caption, headers, consistent column count across rows).
+	 *
+	 * @param array $table Raw table data.
+	 * @return array|null
+	 */
+	private function normalize_table_data( array $table ) {
+		$headers = array();
+		if ( ! empty( $table['headers'] ) && is_array( $table['headers'] ) ) {
+			foreach ( $table['headers'] as $h ) {
+				$clean_h = $this->clean_plain_seo_text( $h );
+				if ( '' !== $clean_h ) {
+					$headers[] = $clean_h;
+				}
+			}
+		}
+		if ( count( $headers ) < 2 ) {
+			return null;
+		}
+
+		$col_cnt = count( $headers );
+		$rows    = array();
+		if ( ! empty( $table['rows'] ) && is_array( $table['rows'] ) ) {
+			foreach ( $table['rows'] as $row ) {
+				if ( ! is_array( $row ) ) {
+					continue;
+				}
+				$cells = array();
+				for ( $c = 0; $c < $col_cnt; $c++ ) {
+					$cells[] = $this->clean_plain_seo_text( $row[ $c ] ?? '-' );
+				}
+				$non_empty = array_filter( $cells, function ( $v ) { return '' !== $v && '-' !== $v; } );
+				if ( count( $non_empty ) >= 1 ) {
+					$rows[] = $cells;
+				}
+			}
+		}
+
+		if ( count( $rows ) < 1 ) {
+			return null;
+		}
+
+		return array(
+			'caption' => $this->clean_plain_seo_text( $table['caption'] ?? '' ),
+			'headers' => $headers,
+			'rows'    => $rows,
+		);
+	}
+
+	/**
+	 * Synthesize 1 factual summary table from existing article sections/quick facts when AI omitted a table.
+	 *
+	 * Never fabricates statistics, prices, or external facts.
+	 *
+	 * @param array  $sections    Normalized sections.
+	 * @param array  $quick_facts Quick facts list.
+	 * @param string $focus_kw    Focus keyword.
+	 * @return array
+	 */
+	private function synthesize_table_from_article( array $sections, array $quick_facts, $focus_kw ) {
+		$rows = array();
+		foreach ( $quick_facts as $fact ) {
+			$plain = $this->clean_plain_seo_text( $fact );
+			if ( false !== strpos( $plain, ':' ) ) {
+				list( $k, $v ) = array_map( 'trim', explode( ':', $plain, 2 ) );
+				if ( '' !== $k && '' !== $v ) {
+					$rows[] = array( $k, $v, 'Verified article reference' );
+				}
+			}
+			if ( count( $rows ) >= 3 ) {
+				break;
+			}
+		}
+
+		foreach ( $sections as $sec ) {
+			$h_pure = trim( (string) preg_replace( '/^\d+\.\s*/', '', $sec['heading'] ?? '' ) );
+			$sum    = wp_trim_words( $this->clean_plain_seo_text( $sec['ai_summary'] ?? '' ), 14 );
+			if ( '' !== $h_pure && '' !== $sum ) {
+				$rows[] = array( $h_pure, $sum, 'Section takeaway' );
+			}
+			if ( count( $rows ) >= 5 ) {
+				break;
+			}
+		}
+
+		if ( empty( $rows ) ) {
+			$rows[] = array( 'Topic Focus', $focus_kw, 'Primary itinerary anchor' );
+			$rows[] = array( 'Currency Note', 'VND preferred locally', 'Bring small bills alongside cards' );
+		}
+
+		return array(
+			'caption' => sprintf( 'Quick Summary Table: %s', $focus_kw ),
+			'headers' => array( 'Key Aspect', 'Article Highlight', 'Practical Context' ),
+			'rows'    => $rows,
+		);
+	}
+
+	/**
+	 * Count visible reader words in Gutenberg post_content after stripping block comments,
+	 * Rank Math FAQ JSON attributes, [vm_table_of_content] shortcode, and HTML tags.
+	 *
+	 * @param string $gutenberg_content Full post_content string.
+	 * @return int
+	 */
+	public function count_clean_article_words( $gutenberg_content ) {
+		$text = (string) $gutenberg_content;
+		// Strip Gutenberg block comment delimiters (including JSON attrs like wp:rank-math/faq-block).
+		$text = (string) preg_replace( '#<!--\s*/?wp:[^>]*-->#s', ' ', $text );
+		// Strip shortcode.
+		$text = str_ireplace( '[vm_table_of_content]', ' ', $text );
+		// Ensure adjacent HTML tags like </p><div> or </td><td> stay word-separated before stripping tags.
+		$text = str_replace( '<', ' <', $text );
+		// Strip HTML tags and decode entities cleanly.
+		$text  = html_entity_decode( wp_strip_all_tags( $text ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		$clean = trim( (string) preg_replace( '/\s+/u', ' ', $text ) );
+		if ( '' === $clean ) {
+			return 0;
+		}
+		$words = preg_split( '/\s+/u', $clean, -1, PREG_SPLIT_NO_EMPTY );
+		return is_array( $words ) ? count( $words ) : 0;
+	}
+
+	/**
+	 * Trim excess subsection trailing paragraphs if an article exceeds the 1,200-word ceiling.
+	 *
+	 * Preserves Overview, Quick Facts, all H2 GEO summaries, wp:table, 5 FAQs, and Conclusion.
+	 *
+	 * @param array $normalized   Normalized article structure.
+	 * @param array $item         Queue item context.
+	 * @param int   $max_words    Target word ceiling (default 1200).
+	 * @return array
+	 */
+	private function trim_article_to_word_ceiling( array $normalized, array $item, $max_words = 1200 ) {
+		$preview = $this->assemble_gutenberg_post_content( $normalized, $item );
+		$words   = $this->count_clean_article_words( $preview );
+		if ( $words <= $max_words || empty( $normalized['sections'] ) ) {
+			return $normalized;
+		}
+
+		// Trim from the last sections' subsection trailing paragraphs first, keeping at least 1 paragraph per subsection.
+		for ( $s = count( $normalized['sections'] ) - 1; $s >= 0 && $words > $max_words; $s-- ) {
+			if ( empty( $normalized['sections'][ $s ]['subsections'] ) ) {
+				continue;
+			}
+			for ( $sub = count( $normalized['sections'][ $s ]['subsections'] ) - 1; $sub >= 0 && $words > $max_words; $sub-- ) {
+				while ( count( $normalized['sections'][ $s ]['subsections'][ $sub ]['paragraphs'] ) > 1 && $words > $max_words ) {
+					array_pop( $normalized['sections'][ $s ]['subsections'][ $sub ]['paragraphs'] );
+					$words = $this->count_clean_article_words( $this->assemble_gutenberg_post_content( $normalized, $item ) );
+				}
+			}
+		}
+
+		return $normalized;
+	}
+
+	/**
+	 * Collect verified internal links from queue item, cached GSC/GA4 analytics pages, and local published posts.
+	 *
+	 * @param int   $web_id   Website ID.
+	 * @param array $item     Queue item.
+	 * @param array $settings Blog settings.
+	 * @return array[] List of { url: string, label: string }
+	 */
+	public function collect_verified_internal_links( $web_id, array $item, array $settings = array() ) {
+		$links = array();
+		$seen  = array();
+
+		$add_link = function ( $url, $label = '' ) use ( &$links, &$seen ) {
+			$clean_url = esc_url_raw( trim( (string) $url ) );
+			if ( '' === $clean_url || isset( $seen[ $clean_url ] ) ) {
+				return;
+			}
+			$seen[ $clean_url ] = true;
+			$clean_label        = $this->clean_plain_seo_text( $label );
+			if ( '' === $clean_label ) {
+				$path_slug   = trim( (string) wp_parse_url( $clean_url, PHP_URL_PATH ), '/' );
+				$last_seg    = false !== strrpos( $path_slug, '/' ) ? substr( $path_slug, strrpos( $path_slug, '/' ) + 1 ) : $path_slug;
+				$clean_label = trim( str_replace( array( '-', '_' ), ' ', (string) $last_seg ) );
+			}
+			if ( '' !== $clean_label && mb_strtolower( $clean_label, 'UTF-8' ) === $clean_label ) {
+				$clean_label = mb_convert_case( $clean_label, MB_CASE_TITLE, 'UTF-8' );
+			}
+			$links[] = array(
+				'url'   => $clean_url,
+				'label' => '' !== $clean_label ? $clean_label : $clean_url,
+			);
+		};
+
+		if ( ! empty( $item['related_landing_page'] ) ) {
+			$lp_label = ! empty( $item['topic_cluster'] ) ? $item['topic_cluster'] : ( $item['focus_keyword'] ?? '' );
+			$add_link( $item['related_landing_page'], $lp_label );
+		}
+
+		$site_url  = trim( (string) ( $settings['target_site_url'] ?? ( $item['target_site_url'] ?? '' ) ) );
+		$site_host = '' !== $site_url ? strtolower( (string) wp_parse_url( $site_url, PHP_URL_HOST ) ) : '';
+
+		$focus_kw = $this->clean_plain_seo_text( ! empty( $item['focus_keyword'] ) ? $item['focus_keyword'] : ( $item['title'] ?? '' ) );
+		$cluster  = $this->clean_plain_seo_text( $item['topic_cluster'] ?? '' );
+		if ( $web_id > 0 && '' !== $focus_kw ) {
+			$signals = $this->collect_gsc_ga_signals( $web_id, $focus_kw, $cluster );
+			if ( ! empty( $signals['related_pages'] ) && is_array( $signals['related_pages'] ) ) {
+				foreach ( $signals['related_pages'] as $page_entry ) {
+					$raw_u  = trim( (string) strtok( (string) $page_entry, ' ' ) );
+					$u_host = strtolower( (string) wp_parse_url( $raw_u, PHP_URL_HOST ) );
+					if ( '' !== $raw_u && ( '' === $site_host || '' === $u_host || $u_host === $site_host ) ) {
+						$add_link( $raw_u, '' );
+					}
+					if ( count( $links ) >= 4 ) {
+						return $links;
+					}
+				}
+			}
+		}
+
+		$mode = $settings['publish_mode'] ?? 'local';
+		if ( 'local' === $mode && count( $links ) < 4 && function_exists( 'get_posts' ) ) {
+			$recent = get_posts(
+				array(
+					'post_type'      => 'post',
+					'post_status'    => 'publish',
+					'posts_per_page' => 5,
+					'orderby'        => 'date',
+					'order'          => 'DESC',
+				)
+			);
+			if ( is_array( $recent ) ) {
+				foreach ( $recent as $rp ) {
+					if ( empty( $rp->ID ) || ! function_exists( 'get_permalink' ) ) {
+						continue;
+					}
+					$add_link( get_permalink( $rp->ID ), $rp->post_title ?? '' );
+					if ( count( $links ) >= 4 ) {
+						break;
+					}
+				}
+			}
+		}
+
+		return $links;
+	}
+
+	/**
+	 * Audit the normalized article against blog content standards, Rank Math checks, and anti-cliche rules (non-blocking).
+	 *
+	 * @param array  $normalized        Normalized article from normalize_structured_article().
+	 * @param string $focus_kw          Focus keyword.
+	 * @param string $gutenberg_content Optional assembled Gutenberg content for exact visible word & link counts.
+	 * @param string $site_url          Target site base URL for internal vs outbound link verification.
+	 * @return string[] Non-blocking quality audit notes.
+	 */
+	public function audit_content_quality( array $normalized, $focus_kw, $gutenberg_content = '', $site_url = '' ) {
+		$notes = array();
+
+		$overview_sents = $this->split_sentences_preserving_html( $normalized['overview'] ?? '' );
+		if ( count( $overview_sents ) > 3 ) {
+			$notes[] = sprintf( 'SEO Content Check: Overview hiện có %d câu (khuyến nghị <= 3 câu).', count( $overview_sents ) );
+		}
+		if ( '' !== $focus_kw && false === stripos( wp_strip_all_tags( (string) ( $normalized['overview'] ?? '' ) ), $focus_kw ) ) {
+			$notes[] = 'SEO Content Check: Overview chưa chứa Focus Keyword rõ ràng.';
+		}
+
+		$table_count = 0;
+		$all_text    = (string) ( $normalized['overview'] ?? '' ) . ' ' . (string) ( $normalized['conclusion'] ?? '' );
+		foreach ( ( $normalized['sections'] ?? array() ) as $sec ) {
+			$sum_words = str_word_count( wp_strip_all_tags( (string) ( $sec['ai_summary'] ?? '' ) ) );
+			if ( $sum_words < 38 || $sum_words > 62 ) {
+				$notes[] = sprintf( 'GEO Check (%s): đoạn tóm tắt AI hiện %d từ (chuẩn 45-55 từ, ngưỡng 38-62 từ).', $sec['heading'] ?? 'H2', $sum_words );
+			}
+			if ( ! empty( $sec['table'] ) ) {
+				++$table_count;
+			}
+			$all_text .= ' ' . wp_strip_all_tags( (string) ( $sec['ai_summary'] ?? '' ) ) . ' ' . implode( ' ', $sec['paragraphs'] ?? array() );
+		}
+		if ( $table_count < 1 ) {
+			$notes[] = 'Content Check: Chưa có bảng biểu wp:table.';
+		}
+
+		$check_source = '' !== $gutenberg_content ? $gutenberg_content : $all_text;
+		if ( 1 !== preg_match( '/\$[0-9]+|\bUSD\b/i', wp_strip_all_tags( $check_source ) ) ) {
+			$notes[] = 'Currency Check: Thiếu giá USD tham khảo trong nội dung/bảng so sánh.';
+		}
+
+		$cliches = array(
+			'many travelers wonder',
+			'in today\'s fast-paced world',
+			'look no further',
+			'whether you\'re',
+			'seasoned travelers',
+			'delve into',
+			'have you ever wondered',
+			'if you are dreaming',
+			'if you\'re dreaming',
+			'in this guide, we will explore',
+			'in this comprehensive guide',
+			'does not have to feel overwhelming',
+			'nestled within',
+			'pristine tropical gem',
+			'slice of paradise',
+			'unforgettable glimpse',
+			'fish feeding',
+			'scientifically known as',
+		);
+		$low_all = strtolower( wp_strip_all_tags( $all_text ) );
+		foreach ( $cliches as $cliche ) {
+			if ( false !== strpos( $low_all, $cliche ) ) {
+				$notes[] = sprintf( 'Style Check: Phát hiện cụm sáo rỗng "%s" - nên thay bằng diễn đạt tự nhiên hơn.', $cliche );
+				break;
+			}
+		}
+
+		if ( '' !== $gutenberg_content ) {
+			$word_count = $this->count_clean_article_words( $gutenberg_content );
+			if ( $word_count < 1000 ) {
+				$notes[] = sprintf( 'Word Count Check: Bài viết hiện %d từ thực tế (tối thiểu 1.000 từ, đẹp nhất 1.000 - 1.200 từ).', $word_count );
+			}
+
+			if ( '' !== $focus_kw && $word_count > 0 ) {
+				$clean_body_for_kw = strtolower( html_entity_decode( wp_strip_all_tags( (string) preg_replace( '#<!--\s*/?wp:[^>]*-->#s', ' ', $gutenberg_content ) ), ENT_QUOTES | ENT_HTML5, 'UTF-8' ) );
+				$kw_hits           = substr_count( $clean_body_for_kw, strtolower( $focus_kw ) );
+				$kw_words          = max( 1, str_word_count( $focus_kw ) );
+				$density           = ( ( $kw_hits * $kw_words ) / $word_count ) * 100;
+				if ( $density < 0.8 ) {
+					$notes[] = sprintf( 'Rank Math Check: Mật độ Focus Keyword hiện %.2f%% (%d lần - thấp hơn ngưỡng 0.8%% - 1.8%%).', $density, $kw_hits );
+				} elseif ( $density > 1.8 ) {
+					$notes[] = sprintf( 'Rank Math Check: Mật độ Focus Keyword hiện %.2f%% (%d lần - cao hơn ngưỡng 0.8%% - 1.8%%).', $density, $kw_hits );
+				}
+			}
+
+			$site_host = '' !== $site_url ? strtolower( (string) wp_parse_url( $site_url, PHP_URL_HOST ) ) : '';
+			$wiki_dofollow = 0;
+			if ( preg_match_all( '#<a\b([^>]*href=["\']([^"\']+)["\'][^>]*)>#is', $gutenberg_content, $a_matches, PREG_SET_ORDER ) ) {
+				$internal_cnt = 0;
+				$out_cnt      = 0;
+				$out_nofollow = 0;
+				foreach ( $a_matches as $am ) {
+					$href   = (string) $am[2];
+					$a_host = strtolower( (string) wp_parse_url( $href, PHP_URL_HOST ) );
+					$is_nf  = ( 1 === preg_match( '#\brel=["\'][^"\']*nofollow[^"\']*["\']#i', $am[1] ) );
+					if ( '' === $a_host || ( '' !== $site_host && $a_host === $site_host ) ) {
+						++$internal_cnt;
+					} else {
+						++$out_cnt;
+						if ( $is_nf ) {
+							++$out_nofollow;
+						} elseif ( false !== strpos( $a_host, 'wikipedia.org' ) ) {
+							++$wiki_dofollow;
+						}
+					}
+				}
+				if ( '' !== $site_host && 0 === $internal_cnt ) {
+					$notes[] = 'Rank Math Check: Chưa có internal link trỏ về domain site đích.';
+				}
+				if ( 0 === $wiki_dofollow ) {
+					$notes[] = 'Rank Math Check: Chưa có outbound link dofollow tới Wikipedia (wikipedia.org).';
+				}
+				if ( $out_cnt > 0 && $out_nofollow === $out_cnt ) {
+					$notes[] = 'Rank Math Check: Toàn bộ outbound links đang gắn nofollow - khuyến nghị giữ link tham khảo chính thống tự nhiên.';
+				}
+			} else {
+				if ( '' !== $site_host ) {
+					$notes[] = 'Rank Math Check: Chưa có internal link trỏ về domain site đích.';
+				}
+				$notes[] = 'Rank Math Check: Chưa có outbound link dofollow tới Wikipedia (wikipedia.org).';
+			}
+		}
+
+		if ( ! empty( $normalized['split_paragraph_cnt'] ) ) {
+			$notes[] = sprintf( 'Readability: Đã tự tách %d đoạn văn dài về chuẩn ~3-4 dòng trên mobile.', intval( $normalized['split_paragraph_cnt'] ) );
+		}
+
+		return $notes;
+	}
+
+	/**
+	 * Assemble standardized top-to-bottom Gutenberg blocks for WordPress post_content.
+	 *
+	 * Order:
+	 * 1. Overview (wp:paragraph)
+	 * 2. [Drive overview image inserted later if available]
+	 * 3. [vm_table_of_content] (wp:shortcode)
+	 * 4. Quick Facts heading (wp:heading level 4)
+	 * 5. Quick Facts list (wp:list + wp:list-item)
+	 * 6. Main content sections (wp:heading level 2 -> [Drive image later] -> paragraphs/subsections/lists)
+	 * 7. Frequently Asked Questions heading (wp:heading level 2)
+	 * 8. Rank Math FAQ Block (titleWrapper: "p", 5 FAQs)
+	 * 9. Conclusion heading (wp:heading level 2) + paragraph (wp:paragraph)
+	 *
+	 * @param array $structured Normalized article sections.
+	 * @param array $item       Optional queue item context.
+	 * @return string
+	 */
+	public function assemble_gutenberg_post_content( array $structured, array $item = array() ) {
+		$blocks = array();
+
+		// 1. Overview paragraph.
+		$blocks[] = "<!-- wp:paragraph -->\n<p>" . $this->sanitize_inline_block_html( $structured['overview'] ?? '' ) . "</p>\n<!-- /wp:paragraph -->";
+
+		// 2. Shortcode Table of Contents (Overview Drive image will be inserted right before this block).
+		$blocks[] = "<!-- wp:shortcode -->\n[vm_table_of_content]\n<!-- /wp:shortcode -->";
+
+		// 3. Heading Quick Facts (h4).
+		$blocks[] = "<!-- wp:heading {\"level\":4} -->\n<h4 class=\"wp-block-heading\">Quick Facts</h4>\n<!-- /wp:heading -->";
+
+		// 4. Quick Facts List.
+		$facts = ! empty( $structured['quick_facts'] ) && is_array( $structured['quick_facts'] ) ? $structured['quick_facts'] : array();
+		if ( ! empty( $facts ) ) {
+			$blocks[] = $this->build_gutenberg_list_block( $facts );
+		}
+
+		// 5. Main content sections starting directly with numbered H2s -> GEO AI summary (40-60w) -> [Drive image inserted after AI summary per Option 2] -> body/table/H3.
+		$sections = ! empty( $structured['sections'] ) && is_array( $structured['sections'] ) ? $structured['sections'] : array();
+		foreach ( $sections as $sec ) {
+			$h2_text  = $this->clean_plain_seo_text( $sec['heading'] ?? '' );
+			$blocks[] = "<!-- wp:heading {\"level\":2} -->\n<h2 class=\"wp-block-heading\">" . esc_html( $h2_text ) . "</h2>\n<!-- /wp:heading -->";
+
+			if ( ! empty( $sec['ai_summary'] ) ) {
+				$blocks[] = "<!-- wp:paragraph -->\n<p>" . $this->sanitize_inline_block_html( $sec['ai_summary'] ) . "</p>\n<!-- /wp:paragraph -->";
+			}
+
+			if ( ! empty( $sec['paragraphs'] ) && is_array( $sec['paragraphs'] ) ) {
+				foreach ( $sec['paragraphs'] as $p ) {
+					$blocks[] = "<!-- wp:paragraph -->\n<p>" . $this->sanitize_inline_block_html( $p ) . "</p>\n<!-- /wp:paragraph -->";
+				}
+			}
+
+			if ( ! empty( $sec['table'] ) && is_array( $sec['table'] ) ) {
+				$table_block = $this->build_gutenberg_table_block( $sec['table'] );
+				if ( '' !== $table_block ) {
+					$blocks[] = $table_block;
+				}
+			}
+
+			if ( ! empty( $sec['list'] ) && is_array( $sec['list'] ) ) {
+				$blocks[] = $this->build_gutenberg_list_block( $sec['list'] );
+			}
+
+			if ( ! empty( $sec['subsections'] ) && is_array( $sec['subsections'] ) ) {
+				foreach ( $sec['subsections'] as $sub ) {
+					$h3_text  = $this->clean_plain_seo_text( $sub['heading'] ?? '' );
+					$blocks[] = "<!-- wp:heading {\"level\":3} -->\n<h3 class=\"wp-block-heading\">" . esc_html( $h3_text ) . "</h3>\n<!-- /wp:heading -->";
+
+					if ( ! empty( $sub['paragraphs'] ) && is_array( $sub['paragraphs'] ) ) {
+						foreach ( $sub['paragraphs'] as $sp ) {
+							$blocks[] = "<!-- wp:paragraph -->\n<p>" . $this->sanitize_inline_block_html( $sp ) . "</p>\n<!-- /wp:paragraph -->";
+						}
+					}
+
+					if ( ! empty( $sub['list'] ) && is_array( $sub['list'] ) ) {
+						$blocks[] = $this->build_gutenberg_list_block( $sub['list'] );
+					}
+				}
+			}
+		}
+
+		$next_h2_num = count( $sections ) + 1;
+
+		// 6. Numbered Frequently Asked Questions H2.
+		$blocks[] = "<!-- wp:heading {\"level\":2} -->\n<h2 class=\"wp-block-heading\">" . esc_html( $next_h2_num . '. Frequently Asked Questions' ) . "</h2>\n<!-- /wp:heading -->";
+
+		// 7. Rank Math FAQ Block (titleWrapper = p, 5 FAQs).
+		$faqs = ! empty( $structured['faqs'] ) && is_array( $structured['faqs'] )
+			? $structured['faqs']
+			: $this->build_fallback_faqs( (string) ( $item['focus_keyword'] ?? '' ), $item );
+		$blocks[] = $this->build_rank_math_faq_block( $faqs );
+
+		// 8. Numbered Conclusion H2 + Paragraphs.
+		$blocks[]          = "<!-- wp:heading {\"level\":2} -->\n<h2 class=\"wp-block-heading\">" . esc_html( ( $next_h2_num + 1 ) . '. Conclusion' ) . "</h2>\n<!-- /wp:heading -->";
+		$conclusion_blocks = ! empty( $structured['conclusion_blocks'] ) && is_array( $structured['conclusion_blocks'] )
+			? $structured['conclusion_blocks']
+			: array( (string) ( $structured['conclusion'] ?? '' ) );
+		foreach ( $conclusion_blocks as $cp ) {
+			if ( '' !== $this->clean_plain_seo_text( $cp ) ) {
+				$blocks[] = "<!-- wp:paragraph -->\n<p>" . $this->sanitize_inline_block_html( $cp ) . "</p>\n<!-- /wp:paragraph -->";
+			}
+		}
+
+		return implode( "\n\n", $blocks );
+	}
+
+	/**
+	 * Render a valid WP 6.6+/7.x Gutenberg core/table block (with has-fixed-layout).
+	 *
+	 * @param array $table Normalized table { caption, headers, rows }.
+	 * @return string
+	 */
+	private function build_gutenberg_table_block( array $table ) {
+		if ( empty( $table['headers'] ) || empty( $table['rows'] ) ) {
+			return '';
+		}
+
+		$thead = '<thead><tr>';
+		foreach ( $table['headers'] as $th ) {
+			$thead .= '<th>' . esc_html( $this->clean_plain_seo_text( $th ) ) . '</th>';
+		}
+		$thead .= '</tr></thead>';
+
+		$tbody = '<tbody>';
+		foreach ( $table['rows'] as $row ) {
+			$tbody .= '<tr>';
+			foreach ( $row as $td ) {
+				$tbody .= '<td>' . esc_html( $this->clean_plain_seo_text( $td ) ) . '</td>';
+			}
+			$tbody .= '</tr>';
+		}
+		$tbody .= '</tbody>';
+
+		return "<!-- wp:table -->\n"
+			. '<figure class="wp-block-table"><table class="has-fixed-layout">' . $thead . $tbody . "</table></figure>\n"
+			. '<!-- /wp:table -->';
+	}
+
+	/**
+	 * Render a valid WP 6+ Gutenberg unordered list block with wp:list-item children.
+	 *
+	 * @param array $items List item texts/inline HTML.
+	 * @return string
+	 */
+	private function build_gutenberg_list_block( array $items ) {
+		$lis = array();
+		foreach ( $items as $item_html ) {
+			$clean = $this->sanitize_inline_block_html( $item_html );
+			if ( '' !== trim( wp_strip_all_tags( $clean ) ) ) {
+				$lis[] = "<!-- wp:list-item -->\n<li>" . $clean . "</li>\n<!-- /wp:list-item -->";
+			}
+		}
+		return "<!-- wp:list -->\n<ul class=\"wp-block-list\">" . implode( '', $lis ) . "</ul>\n<!-- /wp:list -->";
+	}
+
+	/**
+	 * Build a canonical Rank Math FAQ Gutenberg block matching save.js & Rank Math schema requirements.
+	 *
+	 * @param array $faqs List of 5 FAQ entries { question, answer }.
+	 * @return string
+	 */
+	private function build_rank_math_faq_block( array $faqs ) {
+		$questions_attrs = array();
+		$items_html      = '';
+
+		foreach ( array_slice( array_values( $faqs ), 0, 5 ) as $idx => $faq ) {
+			$q_text = $this->clean_plain_seo_text( $faq['question'] ?? ( $faq['title'] ?? '' ) );
+			$a_text = $this->clean_plain_seo_text( $faq['answer'] ?? ( $faq['content'] ?? '' ) );
+			if ( '' === $q_text || '' === $a_text ) {
+				continue;
+			}
+
+			// Match KSES entity normalization so attribute strings stay synced with rendered HTML.
+			$q_safe = esc_html( $q_text );
+			$a_safe = esc_html( $a_text );
+
+			$questions_attrs[] = array(
+				'id'      => 'faq-question-' . substr( md5( $idx . '|' . $q_text ), 0, 13 ),
+				'title'   => $q_safe,
+				'content' => $a_safe,
+				'visible' => true,
+			);
+
+			$items_html .= '<div class="rank-math-faq-item">'
+				. '<p class="rank-math-question">' . $q_safe . '</p>'
+				. '<div class="rank-math-answer">' . $a_safe . '</div>'
+				. '</div>';
+		}
+
+		$attrs = array(
+			'titleWrapper' => 'p',
+			'questions'    => $questions_attrs,
+		);
+
+		return '<!-- wp:rank-math/faq-block ' . $this->serialize_block_attrs( $attrs ) . " -->\n"
+			. '<div class="wp-block-rank-math-faq-block">' . $items_html . "</div>\n"
+			. '<!-- /wp:rank-math/faq-block -->';
+	}
+
+	/**
+	 * Build a canonical Gutenberg core/image block from uploaded attachment metadata.
+	 *
+	 * @param array  $uploaded_media Uploaded media array { id, url }.
+	 * @param string $alt            Image alt attribute.
+	 * @return string
+	 */
+	private function build_gutenberg_image_block( array $uploaded_media, $alt ) {
+		$url = ! empty( $uploaded_media['url'] ) ? esc_url( $uploaded_media['url'] ) : '';
+		if ( '' === $url ) {
+			return '';
+		}
+
+		$att_id = ! empty( $uploaded_media['id'] ) ? intval( $uploaded_media['id'] ) : 0;
+		$attrs  = $att_id > 0
+			? array( 'id' => $att_id, 'sizeSlug' => 'large', 'linkDestination' => 'none' )
+			: array( 'sizeSlug' => 'large', 'linkDestination' => 'none' );
+		$class  = $att_id > 0 ? ' class="wp-image-' . $att_id . '"' : '';
+
+		return "\n\n<!-- wp:image " . $this->serialize_block_attrs( $attrs ) . " -->\n"
+			. '<figure class="wp-block-image size-large"><img src="' . $url . '" alt="' . esc_attr( $alt ) . '"' . $class . "/></figure>\n"
+			. '<!-- /wp:image -->';
+	}
+
+	/**
+	 * Encode Gutenberg block attributes using WordPress comment-safe escaping.
+	 *
+	 * @param array $attrs Block attributes.
+	 * @return string
+	 */
+	private function serialize_block_attrs( array $attrs ) {
+		if ( function_exists( 'serialize_block_attributes' ) ) {
+			return serialize_block_attributes( $attrs );
+		}
+
+		$encoded = wp_json_encode( $attrs, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
+		return strtr(
+			(string) $encoded,
+			array(
+				'\\\\' => '\\u005c',
+				'--'   => '\\u002d\\u002d',
+				'<'    => '\\u003c',
+				'>'    => '\\u003e',
+				'&'    => '\\u0026',
+				'\\"'  => '\\u0022',
+			)
+		);
+	}
+
+	/**
+	 * Allow clean inline formatting inside paragraph/list Gutenberg blocks without block wrapper tags.
+	 *
+	 * @param string $html Inline text or simple anchor/strong HTML.
+	 * @return string
+	 */
+	private function sanitize_inline_block_html( $html ) {
+		$str = trim( (string) preg_replace( '#^\s*<(?:p|li)\b[^>]*>|</(?:p|li)>\s*$#i', '', (string) $html ) );
+		return trim(
+			wp_kses(
+				$str,
+				array(
+					'a'      => array(
+						'href'   => true,
+						'title'  => true,
+						'target' => true,
+						'rel'    => true,
+					),
+					'strong' => array(),
+					'b'      => array(),
+					'em'     => array(),
+					'i'      => array(),
+				)
+			)
+		);
+	}
+
+	/**
+	 * Check whether an H2 heading belongs to non-main boilerplate sections excluded from Drive image slots.
+	 *
+	 * @param string $heading_text Clean H2 text.
+	 * @return bool
+	 */
+	private function is_non_main_drive_h2( $heading_text ) {
+		$pure = strtolower( trim( (string) preg_replace( '/^\d+\.\s*/', '', wp_strip_all_tags( (string) $heading_text ) ) ) );
+		if ( '' === $pure ) {
+			return true;
+		}
+		if ( 'quick facts' === $pure || 0 === strpos( $pure, 'quick facts' ) ) {
+			return true;
+		}
+		if ( 'frequently asked questions' === $pure || 0 === strpos( $pure, 'frequently asked questions' ) || 'faq' === $pure || 'faqs' === $pure ) {
+			return true;
+		}
+		if ( 'conclusion' === $pure || 0 === strpos( $pure, 'conclusion' ) ) {
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Decode HTML entities cleanly to plain text (e.g., &amp; -> &) for SEO meta and Schema.
+	 *
+	 * @param string $text Raw text.
+	 * @return string
+	 */
+	private function clean_plain_seo_text( $text ) {
+		$stripped = wp_strip_all_tags( (string) $text );
+		$decoded  = html_entity_decode( $stripped, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+		return trim( sanitize_text_field( $decoded ) );
+	}
+
+	/**
+	 * Ensure auto-generated Meta Description fits cleanly within ~158 chars (~920px) at word boundary.
+	 *
+	 * @param string $raw_text Plain text source.
+	 * @param string $focus_kw Focus keyword context.
+	 * @return string
+	 */
+	private function fit_meta_description( $raw_text, $focus_kw ) {
+		$clean = $this->clean_plain_seo_text( $raw_text );
+		$clean = (string) preg_replace( '/\s+/', ' ', $clean );
+		if ( '' === $clean ) {
+			$clean = sprintf( 'Practical guide to %s for Vietnam travelers: Quick Facts, tips, and FAQs.', $focus_kw );
+		}
+		if ( mb_strlen( $clean, 'UTF-8' ) <= 158 ) {
+			return $clean;
+		}
+		$cut      = mb_substr( $clean, 0, 155, 'UTF-8' );
+		$last_spc = mb_strrpos( $cut, ' ', 0, 'UTF-8' );
+		if ( false !== $last_spc && $last_spc > 100 ) {
+			$cut = mb_substr( $cut, 0, $last_spc, 'UTF-8' );
+		}
+		return rtrim( $cut, ".,;:- " ) . '...';
 	}
 
 	/**
@@ -623,6 +2405,198 @@ class SEO_Web_Blog_Autoblog {
 	}
 
 	/**
+	 * Fetch, match, and upload 1 featured image + 1 overview image + 1 image per main <h2> from Google Drive (graceful fallback on error).
+	 *
+	 * Slot formula: 1 Featured + 1 Overview (right before [vm_table_of_content]) + N main content <h2> sections
+	 * (strictly excluding Quick Facts, Frequently Asked Questions, and Conclusion).
+	 *
+	 * @param int   $web_id    Website ID.
+	 * @param array $item      Queue item.
+	 * @param array $settings  Blog settings.
+	 * @param array $generated Generated post payload.
+	 * @param array $override  Optional unsaved form overrides.
+	 * @return array { payload: array, warnings: string[] }
+	 */
+	public function attach_drive_images_to_payload( $web_id, array $item, array $settings, array $generated, array $override = array() ) {
+		$folder_id = trim( (string) ( $settings['drive_folder_id'] ?? '' ) );
+		if ( '' === $folder_id || ! $this->drive ) {
+			return array(
+				'payload'  => $generated,
+				'warnings' => array(),
+			);
+		}
+
+		$focus_kw = $this->clean_plain_seo_text( ! empty( $item['focus_keyword'] ) ? $item['focus_keyword'] : ( $item['title'] ?? '' ) );
+		$cluster  = $this->clean_plain_seo_text( $item['topic_cluster'] ?? '' );
+		$content  = (string) ( $generated['content'] ?? '' );
+
+		$h2_pattern = '#(?:<!--\s*wp:heading(?:\s+\{[^}]*\})?\s*-->\s*<h2\b[^>]*>(.*?)</h2>\s*<!--\s*/wp:heading\s*-->(?:\s*<!--\s*wp:paragraph(?:\s+\{[^}]*\})?\s*-->\s*<p\b[^>]*>.*?</p>\s*<!--\s*/wp:paragraph\s*-->)?|<h2\b[^>]*>(.*?)</h2>(?:\s*<p\b[^>]*>.*?</p>)?)#is';
+		preg_match_all( $h2_pattern, $content, $h2_matches, PREG_SET_ORDER );
+
+		$slots   = array();
+		$alt_map = array();
+
+		$slots[]             = array(
+			'key'   => 'featured',
+			'query' => trim( $focus_kw . ' ' . $cluster ),
+			'alt'   => $focus_kw,
+		);
+		$alt_map['featured'] = $focus_kw;
+
+		$overview_alt        = '' !== $cluster ? trim( $focus_kw . ' - ' . $cluster ) : $focus_kw;
+		$slots[]             = array(
+			'key'   => 'overview',
+			'query' => trim( $focus_kw . ' overview ' . $cluster ),
+			'alt'   => $overview_alt,
+		);
+		$alt_map['overview'] = $overview_alt;
+
+		foreach ( $h2_matches as $idx => $m ) {
+			$h2_inner = '' !== (string) ( $m[1] ?? '' ) ? $m[1] : ( $m[2] ?? '' );
+			$h2_raw   = trim( wp_strip_all_tags( (string) $h2_inner ) );
+			$h2_pure  = trim( (string) preg_replace( '/^\d+\.\s*/', '', $h2_raw ) );
+			if ( $this->is_non_main_drive_h2( $h2_pure ) ) {
+				continue;
+			}
+
+			$alt              = ( '' !== $focus_kw && false === stripos( $h2_pure, $focus_kw ) )
+				? trim( $h2_pure . ' - ' . $focus_kw )
+				: $h2_pure;
+			$skey             = 'h2_' . $idx;
+			$alt_map[ $skey ] = $alt;
+			$slots[]          = array(
+				'key'      => $skey,
+				'query'    => trim( $h2_pure . ' ' . $focus_kw ),
+				'alt'      => $alt,
+				'h2_index' => $idx,
+			);
+		}
+
+		$max_images = intval( $settings['drive_max_images'] ?? 6 );
+		if ( $max_images > 0 && count( $slots ) > $max_images ) {
+			$slots = array_slice( $slots, 0, $max_images );
+		}
+
+		$pick_res = $this->drive->pick_images_for_slots( $web_id, $folder_id, $slots, ! empty( $settings['drive_allow_reuse'] ) );
+		if ( is_wp_error( $pick_res ) ) {
+			return array(
+				'payload'  => $generated,
+				'warnings' => array( 'Google Drive: ' . $pick_res->get_error_message() ),
+			);
+		}
+
+		$warnings        = is_array( $pick_res['warnings'] ?? null ) ? $pick_res['warnings'] : array();
+		$picked          = is_array( $pick_res['picked'] ?? null ) ? $pick_res['picked'] : array();
+		$overview_insert = '';
+		$body_inserts    = array();
+		$used_ids        = array();
+
+		foreach ( $picked as $skey => $file ) {
+			$tmp = $this->drive->download_file_to_temp( $file['id'] );
+			if ( is_wp_error( $tmp ) ) {
+				$warnings[] = $tmp->get_error_message();
+				continue;
+			}
+
+			$alt = $alt_map[ $skey ] ?? $focus_kw;
+			$up  = $this->publisher->upload_media( $web_id, $tmp, $file['name'], $file['mime_type'], $alt, $override );
+			@unlink( $tmp );
+
+			if ( is_wp_error( $up ) ) {
+				$warnings[] = 'Upload ảnh (' . $file['name'] . '): ' . $up->get_error_message();
+				continue;
+			}
+
+			$used_ids[] = $file['id'];
+			if ( 'featured' === $skey ) {
+				$generated['featured_media'] = (int) $up['id'];
+			} elseif ( 'overview' === $skey && ! empty( $up['url'] ) ) {
+				$overview_insert = $this->build_gutenberg_image_block( $up, $alt );
+			} elseif ( 0 === strpos( $skey, 'h2_' ) && ! empty( $up['url'] ) ) {
+				$h2_idx                  = intval( substr( $skey, 3 ) );
+				$body_inserts[ $h2_idx ] = $this->build_gutenberg_image_block( $up, $alt );
+			}
+		}
+
+		if ( ! empty( $used_ids ) ) {
+			$this->drive->mark_files_used( $web_id, $used_ids );
+		}
+
+		if ( '' !== $overview_insert ) {
+			if ( 1 === preg_match( '#<!--\s*wp:shortcode\s*-->#i', $content ) ) {
+				$content = (string) preg_replace(
+					'#(\s*)(<!--\s*wp:shortcode\s*-->)#i',
+					$overview_insert . "\n\n$2",
+					$content,
+					1
+				);
+			} else {
+				$content = (string) preg_replace(
+					'#(<!--\s*/wp:paragraph\s*-->|</p>)#i',
+					'$1' . $overview_insert,
+					$content,
+					1
+				);
+			}
+		}
+
+		if ( ! empty( $body_inserts ) ) {
+			$counter = 0;
+			$content = (string) preg_replace_callback(
+				$h2_pattern,
+				function ( $match ) use ( &$counter, $body_inserts ) {
+					$out = $match[0];
+					if ( isset( $body_inserts[ $counter ] ) ) {
+						$out .= $body_inserts[ $counter ];
+					}
+					++$counter;
+					return $out;
+				},
+				$content
+			);
+		}
+
+		$generated['content'] = $content;
+
+		return array(
+			'payload'  => $generated,
+			'warnings' => $warnings,
+		);
+	}
+
+	/**
+	 * Build System + User prompts from website settings + queue item using single source of truth.
+	 *
+	 * @param array $item     Queue item.
+	 * @param array $settings Blog settings.
+	 * @return array { system: string, user: string }
+	 */
+	/**
+	 * Parse comma-separated secondary keywords cleanly, deduplicated and trimmed.
+	 *
+	 * @param string $raw_sec_kws Raw comma-separated keywords string.
+	 * @return string[]
+	 */
+	public function parse_secondary_keywords_list( $raw_sec_kws ) {
+		$raw = trim( (string) $raw_sec_kws );
+		if ( '' === $raw ) {
+			return array();
+		}
+		$parts = explode( ',', $raw );
+		$seen  = array();
+		$out   = array();
+		foreach ( $parts as $p ) {
+			$clean = $this->clean_plain_seo_text( $p );
+			$key   = strtolower( $clean );
+			if ( '' !== $clean && ! isset( $seen[ $key ] ) ) {
+				$seen[ $key ] = true;
+				$out[]        = $clean;
+			}
+		}
+		return $out;
+	}
+
+	/**
 	 * Build System + User prompts from website settings + queue item using single source of truth.
 	 *
 	 * @param array $item     Queue item.
@@ -635,19 +2609,80 @@ class SEO_Web_Blog_Autoblog {
 		$language        = 'English';
 		$focus_kw        = ! empty( $item['focus_keyword'] ) ? (string) $item['focus_keyword'] : (string) ( $item['title'] ?? '' );
 		$lp_url          = trim( (string) ( $item['related_landing_page'] ?? '' ) );
+		$web_id          = intval( $item['web_id'] ?? 0 );
+		$site_notes      = $web_id > 0 && function_exists( 'get_post_meta' ) ? trim( (string) get_post_meta( $web_id, '_seo_web_notes', true ) ) : '';
+		$sec_kw_list     = $this->parse_secondary_keywords_list( $item['secondary_keywords'] ?? '' );
+		$editorial_notes = trim( (string) ( $item['notes'] ?? '' ) );
+
+		$sec_kw_instruction = ! empty( $sec_kw_list )
+			? sprintf(
+				"Secondary Keywords (comma-separated list): %s.\nIntegrate relevant secondary keywords naturally and selectively across H2/H3 headings, paragraphs, the comparison table, or FAQs where contextually helpful - never keyword-stuff.",
+				implode( ', ', $sec_kw_list )
+			)
+			: 'Secondary Keywords: None (focus cleanly on the Focus Keyword and natural semantic synonyms).';
+
+		$verified_links_list = ! empty( $item['verified_internal_links'] ) && is_array( $item['verified_internal_links'] )
+			? $item['verified_internal_links']
+			: array();
+		if ( empty( $verified_links_list ) && '' !== $lp_url ) {
+			$verified_links_list[] = array( 'url' => $lp_url, 'label' => $focus_kw );
+		}
+		$internal_links_text = 'None';
+		if ( ! empty( $verified_links_list ) ) {
+			$link_lines = array();
+			foreach ( $verified_links_list as $lnk ) {
+				$link_lines[] = '- ' . ( $lnk['url'] ?? '' ) . ( ! empty( $lnk['label'] ) ? ' (' . $lnk['label'] . ')' : '' );
+			}
+			$internal_links_text = implode( "\n", $link_lines );
+		}
+
+		$editorial_mode_instruction = '' !== $editorial_notes
+			? sprintf(
+				"Mandatory Editorial Notes (follow closely and prioritize these user directions):\n%s",
+				$editorial_notes
+			)
+			: 'Autonomous Research & Context Mode (Editorial Notes empty): Synthesize verified, practical travel knowledge anchored to the Focus Keyword, Secondary Keywords, Search Intent, SERP context, and Vietnam site realities (use VND consistently or pair USD equivalents cleanly when helpful; never fabricate numbers or unverified claims).';
 
 		$system = sprintf(
 			"You are an experienced travel content writer and SEO editor.\n"
 			. "Write strictly in %s for: %s.\n\n"
 			. "Mandatory SEO, GEO, E-E-A-T & Editorial Rules:\n%s\n\n"
-			. "Mandatory HTML Structure:\n"
-			. "- Opening paragraph: include the Focus Keyword naturally right at the start and address the reader's real travel need.\n"
-			. "- Immediately below the opening paragraph, include <h2>Quick Facts</h2> as a concise <ul><li>...</li></ul> summary list using only verified facts (never fabricate numbers or sources).\n"
-			. "- Number all main <h2> sections after Quick Facts as 1., 2., 3.... with detailed <h3> subsections inside.\n"
-			. "- Do not mention external third-party website names in the body; include verified internal links when available and helpful outbound links (do not mark all outbound links nofollow).\n"
-			. "- Keep Rank Math SEO title <= 60 characters / <= 580px and Meta description <= 920px.\n"
-			. "- End with a Conclusion section and a natural CTA tailored to international travelers visiting Vietnam.\n"
-			. '- Return clean semantic HTML only (<h2>, <h3>, <p>, <ul>, <li>, <a>) without <h1> or markdown code fences.',
+			. "Mandatory Output Format:\n"
+			. "Return ONLY a single valid JSON object (no markdown fences, no commentary) with this exact structure:\n"
+			. "{\n"
+			. "  \"overview\": \"Exactly 2 to 3 direct opening sentences containing the Focus Keyword and leading immediately with concrete facts from Editorial Notes (location, best timing, access, standout highlight, or direct answer) - ZERO fluff or filler openers.\",\n"
+			. "  \"quick_facts\": [\"Label: concise factual highlight...\", \"4 to 6 helpful quick-reference points\"],\n"
+			. "  \"sections\": [\n"
+			. "    {\n"
+			. "      \"heading\": \"1. Numbered Main Section Title (do NOT include Quick Facts, FAQ, or Conclusion here)\",\n"
+			. "      \"ai_summary\": \"MANDATORY 40-60 word direct GEO summary answering this H2 topic cleanly for AI Search citation.\",\n"
+			. "      \"paragraphs\": [\"Short practical paragraph (2-4 sentences, ~40-70 words for 3-4 mobile lines) with real traveler examples.\"],\n"
+			. "      \"table\": {\"caption\": \"Short caption\", \"headers\": [\"Col 1\", \"Col 2\", \"Col 3\"], \"rows\": [[\"Row 1\", \"Verified detail\", \"Practical takeaway\"]]},\n"
+			. "      \"subsections\": [\n"
+			. "        {\"heading\": \"1.1. Subsection Title\", \"paragraphs\": [\"Short 2-4 sentence paragraph (max ~4 mobile lines).\"], \"list\": [\"Optional concise bullet point\"]}\n"
+			. "      ],\n"
+			. "      \"list\": [\"Optional bullet items\"]\n"
+			. "    }\n"
+			. "  ],\n"
+			. "  \"faqs\": [\n"
+			. "    {\"question\": \"Question 1?\", \"answer\": \"Clear practical answer (2-3 sentences).\"}\n"
+			. "  ],\n"
+			. "  \"conclusion\": \"Closing paragraph (2-4 sentences) with natural CTA tailored to Vietnam travelers (may link verified related landing page HTML if provided).\"\n"
+			. "}\n\n"
+			. "Strict Content & Structural Standards:\n"
+			. "- Target Length: MINIMUM 1,000 visible words total; sweet spot is 1,000 - 1,200 words (Overview ~45-65w, Quick Facts ~50-80w, 3-5 main H2 sections ~700-850w total, 5 FAQs ~140-200w, Conclusion ~45-75w). Exceeding 1,200 words is acceptable when adding genuinely useful tables, real examples, or verified details - never pad with fluff.\n"
+			. "- Formatting Hygiene: Always use standard ASCII hyphen '-' instead of em-dash or en-dash in prose. Use digits for time, distance, and measurements (e.g., 20-25 minutes, 10 meters, 45 km). Format local Vietnamese names as \"locally known in Vietnamese as [Name]\" (NEVER \"scientifically known as\").\n"
+			. "- Voice, Anti-Cliche & Eco-Compliance: Write like an experienced travel editor speaking naturally with the reader. STRICTLY BAN AI cliches (\"Many travelers wonder\", \"seasoned travelers\", \"In today's fast-paced world\", \"Look no further\", \"Whether you're\", \"Delve into\", \"Have you ever wondered\", \"nestled within\", \"pristine tropical gem\", \"slice of paradise\", \"unforgettable glimpse\", \"In conclusion\"). Strictly FORBID recommending \"fish feeding\" or touching/standing on coral reefs.\n"
+			. "- Rank Math Optimization & Links: Place the exact Focus Keyword in the first sentence of Overview, across 2-3 main H2 headings or opening sentences (including Weather/Logistics/Tips), and inside 2-3 FAQ answers to maintain 0.8%% - 1.5%% density (no keyword stuffing). All proper noun anchor texts MUST be Title Case. Include 1-2 natural internal <a href=\"...\"> links from the verified site URLs below AND 1-2 dofollow outbound <a href=\"https://en.wikipedia.org/wiki/...\"> links inside body paragraphs (NEVER inside GEO summary blocks).\n"
+			. "- Overview: Go straight to the point in the first 3 sentences using the Focus Keyword and concrete facts from Editorial Notes (location, timing, access, highlight, or direct answer). Strictly BAN filler/cliche openers like \"If you are dreaming...\", \"In this guide, we will explore...\", \"In this comprehensive guide...\", \"Have you ever wondered...\", or \"Planning X does not have to feel overwhelming...\".\n"
+			. "- GEO AI Summaries: Every main H2 section MUST have an \"ai_summary\" containing EXACTLY 2 complete, self-contained sentences totaling 45-55 words (never add a 3rd filler sentence).\n"
+			. "- Table Placement & USD Pricing: Place the \"table\" object ONLY inside the Logistics, Pricing, or Comparison H2 section (NEVER in Section 1). The table MUST include at least one quantitative USD column (e.g., Est. Cost (USD) such as \$25 - \$45 USD, optionally paired with VND); if exact prices are absent from Editorial Notes, provide realistic estimated market ranges clearly labeled as estimated.\n"
+			. "- Mobile Readability: Keep EVERY paragraph short (2-4 sentences, ~3-4 lines on mobile screens).\n"
+			. "- Include 3 to 5 numbered main sections (\"1. ...\", \"2. ...\", \"3. ...\"), never put Quick Facts, FAQ, or Conclusion inside \"sections\".\n"
+			. "- Provide EXACTLY 5 high-value, realistic traveler FAQs in \"faqs\".\n"
+			. "- Never include raw <h1>, [vm_table_of_content], or Gutenberg comments inside JSON strings.\n"
+			. "- Do not mention external third-party website names in the body; include verified internal links when provided.\n"
+			. '- Keep Rank Math SEO title <= 60 chars / <= 580px and Meta description <= 920px.',
 			$language,
 			$audience,
 			$editorial_rules
@@ -656,25 +2691,27 @@ class SEO_Web_Blog_Autoblog {
 		$user = sprintf(
 			"Write a complete SEO article in %s for the title: \"%s\".\n"
 			. "Focus Keyword: %s.\n"
-			. "Secondary Keywords: %s.\n"
+			. "%s\n"
 			. "Search Intent (auto-detected): %s.\n"
 			. "Topic Cluster: %s.\n"
 			. "Content Type: %s.\n"
-			. "Verified Related Landing Page (for internal link): %s.\n"
+			. "Verified Internal Links Pool (from target site - pick 1 - 2 naturally if relevant):\n%s\n"
 			. "Target Audience: %s.\n"
-			. "Editorial Notes: %s.\n"
+			. "Site Facts & Currency Guidance: %s\n"
+			. "%s\n"
 			. "%s\n"
 			. "Apply all SEO & Editorial Rules:\n%s",
 			$language,
 			(string) ( $item['title'] ?? '' ),
 			$focus_kw,
-			(string) ( $item['secondary_keywords'] ?? '' ),
+			$sec_kw_instruction,
 			(string) ( $item['search_intent'] ?? 'Informational' ),
 			(string) ( $item['topic_cluster'] ?? '' ),
 			(string) ( ! empty( $item['content_type'] ) ? $item['content_type'] : 'blog' ),
-			$lp_url,
+			$internal_links_text,
 			$audience,
-			(string) ( $item['notes'] ?? '' ),
+			'' !== $site_notes ? $site_notes : 'Use VND consistently for Vietnam prices if verified facts exist (otherwise focus on verified qualitative logistics; never fabricate numbers).',
+			$editorial_mode_instruction,
 			! empty( $item['serp_context'] ) ? "\n" . $item['serp_context'] . "\n" : '',
 			$editorial_rules
 		);
@@ -947,17 +2984,18 @@ class SEO_Web_Blog_Autoblog {
 	private function call_ai_for_meta_suggestions( array $ai_cfg, array $context ) {
 		$provider = $ai_cfg['ai_provider'];
 		$api_key  = $ai_cfg['ai_api_key'];
-		$model    = ! empty( $ai_cfg['ai_model'] ) ? $ai_cfg['ai_model'] : ( 'gemini' === $provider ? 'gemini-1.5-flash' : 'gpt-4o-mini' );
+		$model    = ! empty( $ai_cfg['ai_model'] ) ? $ai_cfg['ai_model'] : ( 'gemini' === $provider ? 'gemini-3.5-flash-lite' : 'gpt-4o-mini' );
+		$sec_kws  = $this->parse_secondary_keywords_list( $context['secondary_keywords'] ?? '' );
 
 		$sys = 'You are an expert English SEO copywriter for international travelers visiting Vietnam. '
 			. 'Return ONLY valid JSON array of 3 objects: [{"angle":"...","title":"...","meta_description":"..."}]. '
 			. 'Strict limits: each "title" MUST be <= 60 characters (concise, compelling, includes Focus Keyword naturally, no clickbait); '
-			. 'each "meta_description" MUST be between 115 and 158 characters (includes Focus Keyword naturally, clear value + natural CTA). No markdown fences.';
+			. 'each "meta_description" MUST be between 115 and 158 characters (includes Focus Keyword naturally, clear value + natural CTA). Use hyphen "-" instead of em-dash. No markdown fences.';
 
 		$usr = sprintf(
 			"Focus Keyword: %s\nSecondary Keywords: %s\nContent Cluster: %s\nDetected Search Intent: %s\nSERP Context: %s\nGSC Related Queries: %s\nGA4 Related Pages: %s\nTrends: %s",
 			$context['focus_keyword'],
-			$context['secondary_keywords'],
+			! empty( $sec_kws ) ? implode( ', ', $sec_kws ) : 'None',
 			$context['topic_cluster'],
 			$context['intent'],
 			$context['serp_context'] ?: 'None',
@@ -968,7 +3006,8 @@ class SEO_Web_Blog_Autoblog {
 
 		$raw_text = '';
 		if ( 'openai' === $provider ) {
-			$res = wp_remote_post(
+			$o_model = false === stripos( (string) $model, 'gemini' ) ? $model : 'gpt-4o-mini';
+			$res     = wp_remote_post(
 				'https://api.openai.com/v1/chat/completions',
 				array(
 					'timeout' => 30,
@@ -978,7 +3017,7 @@ class SEO_Web_Blog_Autoblog {
 					),
 					'body'    => wp_json_encode(
 						array(
-							'model'    => $model,
+							'model'    => $o_model,
 							'messages' => array(
 								array( 'role' => 'system', 'content' => $sys ),
 								array( 'role' => 'user', 'content' => $usr ),
@@ -987,34 +3026,39 @@ class SEO_Web_Blog_Autoblog {
 					),
 				)
 			);
-			if ( ! is_wp_error( $res ) && 200 === (int) wp_remote_retrieve_response_code( $res ) ) {
-				$body     = json_decode( wp_remote_retrieve_body( $res ), true );
-				$raw_text = (string) ( $body['choices'][0]['message']['content'] ?? '' );
+			if ( is_wp_error( $res ) ) {
+				return $res;
 			}
+			$code = (int) wp_remote_retrieve_response_code( $res );
+			$body = json_decode( wp_remote_retrieve_body( $res ), true );
+			if ( 200 !== $code ) {
+				$err = trim( (string) ( $body['error']['message'] ?? '' ) );
+				return new WP_Error( 'openai_meta_error', sprintf( 'OpenAI HTTP %1$d%2$s', $code, '' !== $err ? ': ' . $err : '' ) );
+			}
+			$raw_text = (string) ( $body['choices'][0]['message']['content'] ?? '' );
 		} elseif ( 'gemini' === $provider ) {
-			$g_model = false !== stripos( $model, 'gemini' ) ? $model : 'gemini-1.5-flash';
-			$url     = sprintf( 'https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s', rawurlencode( $g_model ), rawurlencode( $api_key ) );
-			$res     = wp_remote_post(
-				$url,
-				array(
-					'timeout' => 30,
-					'headers' => array( 'Content-Type' => 'application/json' ),
-					'body'    => wp_json_encode(
-						array(
-							'systemInstruction' => array( 'parts' => array( array( 'text' => $sys ) ) ),
-							'contents'          => array( array( 'parts' => array( array( 'text' => $usr ) ) ) ),
-						)
-					),
-				)
-			);
-			if ( ! is_wp_error( $res ) && 200 === (int) wp_remote_retrieve_response_code( $res ) ) {
-				$body     = json_decode( wp_remote_retrieve_body( $res ), true );
-				$raw_text = (string) ( $body['candidates'][0]['content']['parts'][0]['text'] ?? '' );
+			$gem_res = $this->request_gemini_generate_content( $api_key, $model, $sys, $usr, 30, true );
+			if ( is_wp_error( $gem_res ) && ! empty( $ai_cfg['ai_fallback_model'] ) && false !== stripos( (string) $ai_cfg['ai_fallback_model'], 'gemini' ) ) {
+				$fb_model = trim( (string) $ai_cfg['ai_fallback_model'] );
+				if ( 0 !== strcasecmp( $fb_model, (string) $model ) ) {
+					$gem_res = $this->request_gemini_generate_content( $api_key, $fb_model, $sys, $usr, 30, true );
+				}
 			}
+			if ( is_wp_error( $gem_res ) ) {
+				return $gem_res;
+			}
+			$raw_text = $gem_res;
 		}
 
-		$raw_text = trim( (string) preg_replace( '/^```json\s*|\s*```$/i', '', trim( $raw_text ) ) );
+		$raw_text = trim( (string) preg_replace( '/^```(?:json)?\s*|\s*```$/i', '', trim( $raw_text ) ) );
 		$decoded  = json_decode( $raw_text, true );
+		if ( ! is_array( $decoded ) ) {
+			$arr_start = strpos( $raw_text, '[' );
+			$arr_end   = strrpos( $raw_text, ']' );
+			if ( false !== $arr_start && false !== $arr_end && $arr_end > $arr_start ) {
+				$decoded = json_decode( substr( $raw_text, $arr_start, $arr_end - $arr_start + 1 ), true );
+			}
+		}
 		if ( ! is_array( $decoded ) ) {
 			return new WP_Error( 'ai_meta_parse_failed', __( 'AI không trả về JSON hợp lệ.', 'seo-web' ) );
 		}

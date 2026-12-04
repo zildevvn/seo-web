@@ -43,21 +43,69 @@ class SEO_Web_Blog_Module {
 	private $autoblog;
 
 	/**
+	 * Google Drive client.
+	 *
+	 * @var SEO_Web_Google_Drive
+	 */
+	private $drive;
+
+	/**
 	 * Constructor.
 	 *
 	 * @param SEO_Web_Blog_Settings|null  $settings  Settings handler.
 	 * @param SEO_Web_Blog_Queue|null     $queue     Queue handler.
 	 * @param SEO_Web_Blog_Publisher|null $publisher Publisher handler.
 	 * @param SEO_Web_Blog_Autoblog|null  $autoblog  Auto-Blog engine.
+	 * @param SEO_Web_Google_Drive|null   $drive     Google Drive client.
 	 */
-	public function __construct( SEO_Web_Blog_Settings $settings = null, SEO_Web_Blog_Queue $queue = null, SEO_Web_Blog_Publisher $publisher = null, SEO_Web_Blog_Autoblog $autoblog = null ) {
+	public function __construct( SEO_Web_Blog_Settings $settings = null, SEO_Web_Blog_Queue $queue = null, SEO_Web_Blog_Publisher $publisher = null, SEO_Web_Blog_Autoblog $autoblog = null, SEO_Web_Google_Drive $drive = null ) {
 		$this->settings  = $settings ? $settings : new SEO_Web_Blog_Settings();
 		$this->publisher = $publisher ? $publisher : new SEO_Web_Blog_Publisher( $this->settings );
 		$this->queue     = $queue ? $queue : new SEO_Web_Blog_Queue( $this->publisher );
-		$this->autoblog  = $autoblog ? $autoblog : new SEO_Web_Blog_Autoblog( $this->settings, $this->queue, $this->publisher );
+		$this->drive     = $drive ? $drive : new SEO_Web_Google_Drive();
+		$this->autoblog  = $autoblog ? $autoblog : new SEO_Web_Blog_Autoblog( $this->settings, $this->queue, $this->publisher, $this->drive );
 
 		add_action( 'wp_ajax_seo_web_blog_get_data', array( $this, 'ajax_get_blog_data' ) );
 		add_action( 'wp_ajax_seo_web_blog_get_categories', array( $this, 'ajax_get_categories' ) );
+		add_action( 'wp_ajax_seo_web_blog_test_drive', array( $this, 'ajax_test_drive' ) );
+	}
+
+	/**
+	 * AJAX handler: test Google Drive folder connection & count valid images.
+	 *
+	 * @return void
+	 */
+	public function ajax_test_drive() {
+		check_ajax_referer( 'seo_web_admin_nonce', 'nonce' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Bạn không có đủ quyền thực hiện thao tác này.', 'seo-web' ) ), 403 );
+		}
+
+		$web_id = isset( $_POST['web_id'] ) ? intval( $_POST['web_id'] ) : 0;
+		if ( ! $web_id || SEO_Web_CPT_Web::POST_TYPE !== get_post_type( $web_id ) ) {
+			wp_send_json_error( array( 'message' => __( 'Website được chọn không hợp lệ.', 'seo-web' ) ) );
+		}
+
+		$raw_folder = isset( $_POST['drive_folder_id'] ) ? trim( (string) wp_unslash( $_POST['drive_folder_id'] ) ) : '';
+		if ( '' === $raw_folder ) {
+			$raw_folder = (string) ( $this->settings->get_settings( $web_id )['drive_folder_id'] ?? '' );
+		}
+
+		$files = $this->drive->list_folder_images( $raw_folder, true );
+		if ( is_wp_error( $files ) ) {
+			wp_send_json_error( array( 'message' => $files->get_error_message() ) );
+		}
+
+		wp_send_json_success(
+			array(
+				'count'   => count( $files ),
+				'message' => sprintf(
+					__( 'Kết nối Google Drive thành công! Tìm thấy %d ảnh hợp lệ (JPG/PNG/WEBP) trong thư mục.', 'seo-web' ),
+					count( $files )
+				),
+			)
+		);
 	}
 
 	/**
@@ -446,6 +494,43 @@ class SEO_Web_Blog_Module {
 									<input type="number" id="seo_web_blog_autoblog_max" name="autoblog_max_per_run" min="1" max="5" style="width:72px;" value="<?php echo esc_attr( $settings['autoblog_max_per_run'] ); ?>" />
 									<span class="description"><?php esc_html_e( 'bài/lượt', 'seo-web' ); ?></span>
 								</div>
+							</div>
+
+							<div class="seo-web-field-row seo-web-field-row--full">
+								<label for="seo_web_blog_drive_folder"><?php esc_html_e( 'Google Drive Folder ID / URL (tự động chèn ảnh vào bài)', 'seo-web' ); ?></label>
+								<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+									<input type="text" id="seo_web_blog_drive_folder" name="drive_folder_id" class="regular-text" placeholder="1AbCDefGhIjKlMnOpQrStUvWxYz hoặc dán URL thư mục Drive" value="<?php echo esc_attr( $settings['drive_folder_id'] ?? '' ); ?>" />
+									<button type="button" class="button" id="seo-web-blog-test-drive-btn"><?php esc_html_e( 'Kiểm tra thư mục Drive', 'seo-web' ); ?></button>
+								</div>
+								<p class="description">
+									<?php
+									$sa_creds = get_option( SEO_Web_Google_API::CREDENTIALS_OPTION, array() );
+									$sa_email = is_array( $sa_creds ) && ! empty( $sa_creds['client_email'] ) ? $sa_creds['client_email'] : '';
+									if ( '' !== $sa_email ) {
+										printf(
+											esc_html__( 'Bật Google Drive API trên Google Cloud và Share thư mục Drive (quyền Viewer) cho Service Account: %s', 'seo-web' ),
+											'<code>' . esc_html( $sa_email ) . '</code>'
+										);
+									} else {
+										esc_html_e( 'Chưa có Service Account JSON. Hãy tải lên JSON tại Cài đặt → Cấu hình API trước.', 'seo-web' );
+									}
+									?>
+								</p>
+								<div id="seo-web-blog-drive-notice" class="seo-web-notice" role="status" aria-live="polite" hidden style="margin-top:8px;"></div>
+							</div>
+
+							<div class="seo-web-field-row">
+								<label for="seo_web_blog_drive_max"><?php esc_html_e( 'Giới hạn ảnh Drive tối đa / bài', 'seo-web' ); ?></label>
+								<input type="number" id="seo_web_blog_drive_max" name="drive_max_images" min="0" max="20" style="width:88px;" value="<?php echo esc_attr( $settings['drive_max_images'] ?? 6 ); ?>" />
+								<p class="description"><?php esc_html_e( 'Mặc định 1 ảnh đại diện + 1 ảnh mỗi thẻ H2 (nhập 0 để không giới hạn).', 'seo-web' ); ?></p>
+							</div>
+
+							<div class="seo-web-field-row">
+								<label for="seo_web_blog_drive_reuse"><?php esc_html_e( 'Dùng lại ảnh khi hết ảnh mới', 'seo-web' ); ?></label>
+								<label style="display:inline-flex;align-items:center;gap:8px;font-weight:500;">
+									<input type="checkbox" id="seo_web_blog_drive_reuse" name="drive_allow_reuse" value="1" <?php checked( ! empty( $settings['drive_allow_reuse'] ) ); ?> />
+									<?php esc_html_e( 'Cho phép dùng lại ảnh cũ nếu thư mục đã dùng hết ảnh mới', 'seo-web' ); ?>
+								</label>
 							</div>
 						</div>
 						<div id="seo-web-blog-settings-notice" class="seo-web-notice" role="status" aria-live="polite" hidden></div>

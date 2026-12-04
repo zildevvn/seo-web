@@ -42,6 +42,7 @@ class SEO_Web_Action_Plan_Engine {
 
 		add_action( 'wp_ajax_seo_web_action_plan_update_status', array( $this, 'ajax_update_status' ) );
 		add_action( 'wp_ajax_seo_web_action_plan_add_note', array( $this, 'ajax_add_note' ) );
+		add_action( 'wp_ajax_seo_web_action_plan_ai_audit', array( $this, 'ajax_ai_audit' ) );
 	}
 
 	/**
@@ -189,5 +190,49 @@ class SEO_Web_Action_Plan_Engine {
 		}
 
 		wp_send_json_success( array( 'task' => $result ) );
+	}
+
+	/**
+	 * AJAX handler: run 18-variable Micro-Audit AI for a target URL in Module 07.
+	 *
+	 * @return void
+	 */
+	public function ajax_ai_audit() {
+		$this->authorize_ajax();
+
+		$web_id  = isset( $_POST['web_id'] ) ? intval( $_POST['web_id'] ) : 0;
+		$task_id = isset( $_POST['task_id'] ) ? intval( $_POST['task_id'] ) : 0;
+		$url     = isset( $_POST['url'] ) ? esc_url_raw( trim( (string) wp_unslash( $_POST['url'] ) ) ) : '';
+		$refresh = ! empty( $_POST['force_refresh'] );
+
+		if ( '' === $url ) {
+			wp_send_json_error( array( 'message' => __( 'Thiếu URL mục tiêu để phân tích Micro-Audit.', 'seo-web' ) ) );
+		}
+
+		$task = array();
+		if ( $task_id > 0 && method_exists( $this->repository, 'get_task' ) ) {
+			$found = $this->repository->get_task( $task_id );
+			if ( is_array( $found ) ) {
+				$task = $found;
+				if ( $web_id <= 0 && ! empty( $found['web_id'] ) ) {
+					$web_id = intval( $found['web_id'] );
+				}
+			}
+		}
+
+		$auditor = new SEO_Web_Action_Plan_Auditor();
+		$res     = $auditor->generate_ai_audit_report( $web_id, $url, $task, $refresh );
+		if ( is_wp_error( $res ) ) {
+			wp_send_json_error( array( 'message' => $res->get_error_message() ) );
+		}
+
+		if ( $task_id > 0 && empty( $res['cached'] ) ) {
+			$this->repository->add_task_note(
+				$task_id,
+				sprintf( __( '[Micro-Audit AI | %1$s | %2$s] Đã sinh kế hoạch 4 khối cho %3$s.', 'seo-web' ), current_time( 'mysql' ), $res['model'], $url )
+			);
+		}
+
+		wp_send_json_success( $res );
 	}
 }

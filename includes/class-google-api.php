@@ -24,8 +24,9 @@ class SEO_Web_Google_API {
 	/**
 	 * Google OAuth2 scopes.
 	 */
-	const SCOPE_GSC = 'https://www.googleapis.com/auth/webmasters.readonly';
-	const SCOPE_GA4 = 'https://www.googleapis.com/auth/analytics.readonly';
+	const SCOPE_GSC   = 'https://www.googleapis.com/auth/webmasters.readonly';
+	const SCOPE_GA4   = 'https://www.googleapis.com/auth/analytics.readonly';
+	const SCOPE_DRIVE = 'https://www.googleapis.com/auth/drive.readonly';
 
 	/**
 	 * Constructor.

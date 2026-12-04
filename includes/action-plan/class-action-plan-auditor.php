@@ -1,0 +1,453 @@
+<?php
+/**
+ * Module 07 Action Plan Micro-Auditor (Technical SEO & Content Auditor).
+ *
+ * Collects real GSC/GA4/Live Page signals for a target URL, builds the
+ * structured 18-variable prompt, invokes Gemini/OpenAI, and caches results.
+ *
+ * @package SEO_Web
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+/**
+ * Generates copy-pasteable 4-block SEO Action Plans for a specific URL.
+ */
+class SEO_Web_Action_Plan_Auditor {
+
+	/**
+	 * Live page checker.
+	 *
+	 * @var SEO_Web_Live_Page_Checker
+	 */
+	private $live_checker;
+
+	/**
+	 * Constructor.
+	 *
+	 * @param SEO_Web_Live_Page_Checker|null $live_checker Optional checker override.
+	 */
+	public function __construct( $live_checker = null ) {
+		$this->live_checker = ( $live_checker instanceof SEO_Web_Live_Page_Checker )
+			? $live_checker
+			: new SEO_Web_Live_Page_Checker();
+	}
+
+	/**
+	 * Build the 18 prompt template variables from real analytics + deep HTML inspection.
+	 *
+	 * @param int    $web_id            Website post ID.
+	 * @param string $url               Target URL to audit.
+	 * @param array  $analytics_context Combined GSC/GA4 payload (optional; auto-loads cached transient if empty).
+	 * @param array  $task              Optional Action Plan task record.
+	 * @param bool   $force_refresh     Whether to bypass deep HTML cache.
+	 * @return array
+	 */
+	public function build_prompt_variables( $web_id, $url, array $analytics_context = array(), array $task = array(), $force_refresh = false ) {
+		$url = esc_url_raw( trim( (string) $url ) );
+		if ( empty( $analytics_context ) ) {
+			$analytics_context = $this->load_cached_analytics( $web_id );
+		}
+
+		$deep = $this->live_checker->inspect_url_deep( $url, $force_refresh );
+
+		// Match GSC/GA4 page metrics for this URL.
+		$page_row = $this->find_url_row( $analytics_context['pages'] ?? array(), $url );
+		$clicks_curr    = intval( $page_row['clicks'] ?? ( $task['current_metrics']['clicks'] ?? ( $task['baseline_metrics']['clicks'] ?? 0 ) ) );
+		$clicks_prev    = intval( $page_row['prev_clicks'] ?? ( $task['baseline_metrics']['clicks'] ?? $clicks_curr ) );
+		$impr_curr      = intval( $page_row['impressions'] ?? ( $task['current_metrics']['impressions'] ?? ( $task['baseline_metrics']['impressions'] ?? 0 ) ) );
+		$impr_prev      = intval( $page_row['prev_impressions'] ?? ( $task['baseline_metrics']['impressions'] ?? $impr_curr ) );
+		$avg_position   = round( floatval( $page_row['position'] ?? ( $task['current_metrics']['position'] ?? ( $task['baseline_metrics']['position'] ?? 0 ) ) ), 1 );
+		$ga4_sessions   = intval( $page_row['sessions'] ?? ( $task['current_metrics']['sessions'] ?? ( $task['baseline_metrics']['sessions'] ?? 0 ) ) );
+		$eng_raw        = floatval( $page_row['engagementRate'] ?? ( $task['current_metrics']['engagement_rate'] ?? ( $task['baseline_metrics']['engagement_rate'] ?? 0 ) ) );
+		$ga4_engagement = $eng_raw <= 1 ? round( $eng_raw * 100, 1 ) : round( $eng_raw, 1 );
+
+		// Extract primary_query & secondary_queries (Impressions >= 5) from query_pages matching URL.
+		$queries = $this->extract_url_queries( $analytics_context['query_pages'] ?? array(), $url );
+		$primary = ! empty( $queries[0]['query'] ) ? (string) $queries[0]['query'] : (string) ( $task['target_keyword'] ?? '' );
+		if ( '' === $primary ) {
+			$slug_part = trim( (string) wp_parse_url( $url, PHP_URL_PATH ), '/' );
+			$primary   = str_replace( array( '-', '_' ), ' ', basename( $slug_part ) );
+		}
+		$secondary_list = array();
+		foreach ( array_slice( $queries, 1, 10 ) as $q_item ) {
+			if ( intval( $q_item['impressions'] ?? 0 ) >= 5 ) {
+				$secondary_list[] = sprintf( '%s (imp:%d, pos:%.1f)', $q_item['query'], intval( $q_item['impressions'] ), floatval( $q_item['position'] ?? 0 ) );
+			}
+		}
+
+		// Related internal pages from same site (excluding current URL).
+		$related_pages = $this->collect_related_internal_pages( $analytics_context['pages'] ?? array(), $url, $primary );
+
+		$headings_lines = ! empty( $deep['headings_list'] ) ? $deep['headings_list'] : array();
+		if ( ! empty( $deep['widget_h2_list'] ) ) {
+			$headings_lines[] = '[Theme/Widget H2 ngoài nội dung chính]: ' . implode( ' | ', $deep['widget_h2_list'] );
+		}
+		if ( ! empty( $deep['html_lang'] ) || ! empty( $deep['canonical'] ) ) {
+			$headings_lines[] = sprintf( '[Technical]: html_lang="%s", canonical="%s"', $deep['html_lang'] ?? '', $deep['canonical'] ?? '' );
+		}
+
+		$title            = (string) ( $deep['title'] ?? '' );
+		$meta_description = (string) ( $deep['meta_description'] ?? '' );
+
+		return array(
+			'url'                    => $url,
+			'performance_group'      => (string) ( $task['rule_label'] ?? ( $task['rule_type'] ?? 'General Audit' ) ),
+			'clicks_prev'            => $clicks_prev,
+			'clicks_curr'            => $clicks_curr,
+			'impr_prev'              => $impr_prev,
+			'impr_curr'              => $impr_curr,
+			'avg_position'           => $avg_position,
+			'ga4_sessions'           => $ga4_sessions,
+			'ga4_engagement'         => $ga4_engagement,
+			'primary_query'          => $primary,
+			'secondary_queries'      => ! empty( $secondary_list ) ? implode( '; ', $secondary_list ) : 'Chưa có thêm truy vấn >= 5 impressions',
+			'title_len'              => function_exists( 'mb_strlen' ) ? mb_strlen( $title, 'UTF-8' ) : strlen( $title ),
+			'title'                  => '' !== $title ? $title : '[Không lấy được Title]',
+			'meta_len'               => function_exists( 'mb_strlen' ) ? mb_strlen( $meta_description, 'UTF-8' ) : strlen( $meta_description ),
+			'meta_description'       => '' !== $meta_description ? $meta_description : '[Thiếu Meta Description]',
+			'headings_list'          => ! empty( $headings_lines ) ? implode( "\n", $headings_lines ) : '[Không tìm thấy H1/H2]',
+			'images_audit_list'      => ! empty( $deep['images_audit_list'] ) ? implode( "\n", $deep['images_audit_list'] ) : '[Không tìm thấy thẻ ảnh trong bài]',
+			'post_content'           => ! empty( $deep['post_content'] ) ? (string) $deep['post_content'] : ( ! empty( $deep['error'] ) ? '[Lỗi tải nội dung: ' . $deep['error'] . ']' : '[Nội dung trống]' ),
+			'related_internal_pages' => ! empty( $related_pages ) ? implode( "\n", $related_pages ) : '[Chưa có danh sách trang liên quan trong cache]',
+		);
+	}
+
+	/**
+	 * Build full Technical SEO & Content Auditor prompt from filled variables.
+	 *
+	 * @param array $vars 18 template variables from build_prompt_variables().
+	 * @return string
+	 */
+	public function build_audit_prompt_text( array $vars ) {
+		return sprintf(
+			"Bạn là Chuyên gia Technical SEO & Content Auditor thực chiến cho hệ thống website du lịch Việt Nam (Hoi An Travel DMC / VM Travel).\n"
+			. "Nhiệm vụ của bạn là phân tích dữ liệu thực tế của một URL và tạo ra **07. Kế hoạch hành động SEO (Action Plan)** CỤ THỂ, CÓ THỂ COPY-PASTE LÀM NGAY, tuyệt đối không viết lời khuyên lý thuyết chung chung.\n\n"
+			. "### DỮ LIỆU ĐẦU VÀO CỦA URL:\n"
+			. "- **URL cần tối ưu:** %s\n"
+			. "- **Nhóm hiệu suất:** %s (Clicks: %d -> %d, Impressions: %d -> %d, Vị trí TB: %s)\n"
+			. "- **GA4:** Sessions: %d, Engagement Rate: %s%%\n"
+			. "- **Từ khóa trọng tâm (Primary Query đã lọc nhiễu):** %s\n"
+			. "- **Các từ khóa phụ từ GSC (Impressions >= 5):** %s\n"
+			. "- **Title hiện tại (%d ký tự):** %s\n"
+			. "- **Meta Description (%d ký tự):** %s\n"
+			. "- **Cấu trúc H1/H2 trong nội dung bài viết:**\n%s\n"
+			. "- **Danh sách hình ảnh & Caption/Alt hiện tại trong bài:**\n%s\n"
+			. "- **Nội dung bài viết (Plain text / HTML sạch):**\n%s\n"
+			. "- **Danh sách các trang/tour/bài viết liên quan trên cùng website (để đi Internal Link):**\n%s\n\n"
+			. "### QUY TẮC BẮT BUỘC KHI PHÂN TÍCH & ĐỀ XUẤT:\n"
+			. "1. Không đoán mò, chỉ bám sát dữ liệu thật: Nếu Title (30-60 ký tự) và Meta Description (110-160 ký tự) đã đạt chuẩn và chứa Primary Query, hãy xác nhận GIỮ NGUYÊN. Nếu bài viết dài (>1.200 từ) và Engagement Rate GA4 cao (>60%%), tuyệt đối KHÔNG khuyên viết thêm cho dài; tập trung làm tươi dữ liệu (năm, giá USD/VND), tối ưu snippet/caption ảnh, sửa lỗi kỹ thuật và đi Internal Link.\n"
+			. "2. Bắt lỗi chi tiết từng thành phần (Micro-Audit): Kiểm tra từng ảnh trong danh sách; chỉ rõ ảnh nào alt/caption thô/viết thường và viết sẵn Caption + Alt Text mới. Chỉ ra chính xác H2 cần cập nhật hoặc ghi rõ đạt chuẩn. Tách riêng mục Lưu ý kỹ thuật Theme/Plugin nếu có H2 rác ngoài nội dung bài hoặc lỗi lang/canonical.\n"
+			. "3. Kế hoạch Internal Link thực thi ngay: Chọn 2 trang nguồn cụ thể từ danh sách liên quan; với mỗi trang nguồn viết sẵn 1 đoạn văn mẫu (2-3 câu tiếng Anh tự nhiên) gắn sẵn Anchor Text chứa Primary Query trỏ về URL đang tối ưu.\n"
+			. "4. Hành động trên Google Search Console: Checklist thao tác cụ thể sau khi sửa (Xóa cache LiteSpeed -> URL Inspection -> Request Indexing).\n\n"
+			. "### ĐỊNH DẠNG ĐẦU RA (Trả về bằng tiếng Việt rõ ràng, chia 4 khối hành động, chỉ dùng dấu '-' thay cho dấu gạch dài):\n"
+			. "1. **Chẩn đoán nhanh & Trạng thái On-Page**\n"
+			. "2. **Việc 1: Tối ưu trực tiếp trong bài viết (Before -> After)**\n"
+			. "3. **Việc 2: Bổ sung Internal Link từ bài/tour liên quan**\n"
+			. "4. **Việc 3: Thao tác kỹ thuật & Index sau khi cập nhật**",
+			$vars['url'],
+			$vars['performance_group'],
+			$vars['clicks_prev'],
+			$vars['clicks_curr'],
+			$vars['impr_prev'],
+			$vars['impr_curr'],
+			$vars['avg_position'],
+			$vars['ga4_sessions'],
+			$vars['ga4_engagement'],
+			$vars['primary_query'],
+			$vars['secondary_queries'],
+			$vars['title_len'],
+			$vars['title'],
+			$vars['meta_len'],
+			$vars['meta_description'],
+			$vars['headings_list'],
+			$vars['images_audit_list'],
+			$vars['post_content'],
+			$vars['related_internal_pages']
+		);
+	}
+
+	/**
+	 * Run AI Micro-Audit for a URL and cache the generated 4-block Action Plan.
+	 *
+	 * @param int    $web_id        Website ID.
+	 * @param string $url           Target URL.
+	 * @param array  $task          Optional Action Plan task.
+	 * @param bool   $force_refresh Force bypassing caches.
+	 * @return array|WP_Error { url, report, model, cached, prompt_vars }
+	 */
+	public function generate_ai_audit_report( $web_id, $url, array $task = array(), $force_refresh = false ) {
+		$url       = esc_url_raw( trim( (string) $url ) );
+		$cache_key = 'seo_web_ap_audit_' . intval( $web_id ) . '_' . md5( $url );
+		if ( ! $force_refresh ) {
+			$cached = get_transient( $cache_key );
+			if ( is_array( $cached ) && ! empty( $cached['report'] ) ) {
+				$cached['cached'] = true;
+				return $cached;
+			}
+		}
+
+		$ai_cfg = class_exists( 'SEO_Web_Settings' ) ? SEO_Web_Settings::get_ai_settings() : array();
+		if ( empty( $ai_cfg['has_ai_api_key'] ) || 'fallback_seo_draft' === ( $ai_cfg['ai_provider'] ?? 'fallback_seo_draft' ) ) {
+			return new WP_Error(
+				'ai_not_configured',
+				__( 'Chưa cấu hình AI Provider / API Key (Gemini hoặc OpenAI) trong Cài đặt chung để chạy Micro-Audit AI.', 'seo-web' )
+			);
+		}
+
+		$vars   = $this->build_prompt_variables( $web_id, $url, array(), $task, $force_refresh );
+		$prompt = $this->build_audit_prompt_text( $vars );
+		$sys    = 'Bạn là Chuyên gia Technical SEO & Content Auditor thực chiến. Trả lời bằng tiếng Việt rõ ràng theo đúng 4 khối yêu cầu, sử dụng dấu gạch ngang "-" thay cho dấu gạch dài.';
+
+		$provider = (string) $ai_cfg['ai_provider'];
+		$api_key  = (string) $ai_cfg['ai_api_key'];
+		$model    = (string) ( $ai_cfg['ai_model'] ?? '' );
+
+		if ( 'gemini' === $provider ) {
+			$res = $this->call_gemini_text( $api_key, $model, $ai_cfg['ai_fallback_model'] ?? '', $sys, $prompt );
+		} else {
+			$res = $this->call_openai_text( $api_key, $model, $sys, $prompt );
+		}
+
+		if ( is_wp_error( $res ) ) {
+			return $res;
+		}
+
+		$out = array(
+			'url'    => $url,
+			'report' => (string) $res['text'],
+			'model'  => (string) $res['model'],
+			'cached' => false,
+		);
+		set_transient( $cache_key, $out, DAY_IN_SECONDS );
+		return $out;
+	}
+
+	/**
+	 * Call Gemini text generation with optional fallback model.
+	 *
+	 * @param string $api_key        API key.
+	 * @param string $model          Primary model.
+	 * @param string $fallback_model Optional fallback model.
+	 * @param string $sys            System prompt.
+	 * @param string $prompt         User prompt.
+	 * @return array|WP_Error { text, model }
+	 */
+	private function call_gemini_text( $api_key, $model, $fallback_model, $sys, $prompt ) {
+		$primary = ( '' !== trim( $model ) && false !== stripos( $model, 'gemini' ) ) ? trim( $model ) : 'gemini-3.5-flash-lite';
+		$fb      = ( '' !== trim( (string) $fallback_model ) && false !== stripos( (string) $fallback_model, 'gemini' ) ) ? trim( (string) $fallback_model ) : '';
+
+		$res = $this->post_gemini_text( $api_key, $primary, $sys, $prompt );
+		if ( is_wp_error( $res ) && '' !== $fb && 0 !== strcasecmp( $fb, $primary ) ) {
+			$res_fb = $this->post_gemini_text( $api_key, $fb, $sys, $prompt );
+			if ( ! is_wp_error( $res_fb ) ) {
+				return array( 'text' => $res_fb, 'model' => $fb );
+			}
+			return $res_fb;
+		}
+		if ( is_wp_error( $res ) ) {
+			return $res;
+		}
+		return array( 'text' => $res, 'model' => $primary );
+	}
+
+	/**
+	 * Single Gemini text request.
+	 *
+	 * @param string $api_key API key.
+	 * @param string $model   Model name.
+	 * @param string $sys     System instruction.
+	 * @param string $prompt  User prompt.
+	 * @return string|WP_Error
+	 */
+	private function post_gemini_text( $api_key, $model, $sys, $prompt ) {
+		$url = sprintf( 'https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s', rawurlencode( $model ), rawurlencode( $api_key ) );
+		$res = wp_remote_post(
+			$url,
+			array(
+				'timeout' => 60,
+				'headers' => array( 'Content-Type' => 'application/json' ),
+				'body'    => wp_json_encode(
+					array(
+						'systemInstruction' => array( 'parts' => array( array( 'text' => $sys ) ) ),
+						'contents'          => array( array( 'parts' => array( array( 'text' => $prompt ) ) ) ),
+						'generationConfig'  => array( 'temperature' => 0.4 ),
+					)
+				),
+			)
+		);
+		if ( is_wp_error( $res ) ) {
+			return $res;
+		}
+		$code = (int) wp_remote_retrieve_response_code( $res );
+		$body = json_decode( wp_remote_retrieve_body( $res ), true );
+		if ( 200 !== $code ) {
+			$err = trim( (string) ( $body['error']['message'] ?? '' ) );
+			return new WP_Error( 'gemini_audit_error', sprintf( 'Gemini HTTP %1$d (%2$s)%3$s', $code, $model, '' !== $err ? ': ' . $err : '' ) );
+		}
+		$text = trim( (string) ( $body['candidates'][0]['content']['parts'][0]['text'] ?? '' ) );
+		if ( '' === $text ) {
+			return new WP_Error( 'gemini_audit_empty', __( 'Gemini trả về kết quả Micro-Audit trống.', 'seo-web' ) );
+		}
+		return str_replace( array( "\xE2\x80\x94", "\xE2\x80\x93" ), '-', $text );
+	}
+
+	/**
+	 * Call OpenAI chat completion for Micro-Audit.
+	 *
+	 * @param string $api_key API key.
+	 * @param string $model   Model name.
+	 * @param string $sys     System prompt.
+	 * @param string $prompt  User prompt.
+	 * @return array|WP_Error { text, model }
+	 */
+	private function call_openai_text( $api_key, $model, $sys, $prompt ) {
+		$resolved = ( '' !== trim( $model ) && false === stripos( $model, 'gemini' ) ) ? trim( $model ) : 'gpt-4o-mini';
+		$res      = wp_remote_post(
+			'https://api.openai.com/v1/chat/completions',
+			array(
+				'timeout' => 60,
+				'headers' => array(
+					'Authorization' => 'Bearer ' . $api_key,
+					'Content-Type'  => 'application/json',
+				),
+				'body'    => wp_json_encode(
+					array(
+						'model'    => $resolved,
+						'messages' => array(
+							array( 'role' => 'system', 'content' => $sys ),
+							array( 'role' => 'user', 'content' => $prompt ),
+						),
+					)
+				),
+			)
+		);
+		if ( is_wp_error( $res ) ) {
+			return $res;
+		}
+		$code = (int) wp_remote_retrieve_response_code( $res );
+		$body = json_decode( wp_remote_retrieve_body( $res ), true );
+		if ( 200 !== $code ) {
+			$err = trim( (string) ( $body['error']['message'] ?? '' ) );
+			return new WP_Error( 'openai_audit_error', sprintf( 'OpenAI HTTP %1$d (%2$s)%3$s', $code, $resolved, '' !== $err ? ': ' . $err : '' ) );
+		}
+		$text = trim( (string) ( $body['choices'][0]['message']['content'] ?? '' ) );
+		if ( '' === $text ) {
+			return new WP_Error( 'openai_audit_empty', __( 'OpenAI trả về kết quả Micro-Audit trống.', 'seo-web' ) );
+		}
+		return array( 'text' => str_replace( array( "\xE2\x80\x94", "\xE2\x80\x93" ), '-', $text ), 'model' => $resolved );
+	}
+
+	/**
+	 * Load cached analytics payload for a website.
+	 *
+	 * @param int $web_id Website ID.
+	 * @return array
+	 */
+	private function load_cached_analytics( $web_id ) {
+		foreach ( array( 28, 7, 90 ) as $d ) {
+			$cached = get_transient( sprintf( 'seo_web_analytics_%d_%d', intval( $web_id ), $d ) );
+			if ( is_array( $cached ) ) {
+				return $cached;
+			}
+		}
+		return array();
+	}
+
+	/**
+	 * Match a page row by normalized URL.
+	 *
+	 * @param array  $pages Analytics pages list.
+	 * @param string $url   Target URL.
+	 * @return array
+	 */
+	private function find_url_row( array $pages, $url ) {
+		$norm = untrailingslashit( strtolower( $url ) );
+		foreach ( $pages as $pg ) {
+			$p_url = untrailingslashit( strtolower( trim( (string) ( $pg['page'] ?? '' ) ) ) );
+			if ( $p_url === $norm ) {
+				return $pg;
+			}
+		}
+		return array();
+	}
+
+	/**
+	 * Filter and sort GSC queries for a specific URL by impressions descending.
+	 *
+	 * @param array  $query_pages GSC query_pages rows.
+	 * @param string $url         Target URL.
+	 * @return array
+	 */
+	private function extract_url_queries( array $query_pages, $url ) {
+		$norm = untrailingslashit( strtolower( $url ) );
+		$out  = array();
+		foreach ( $query_pages as $qp ) {
+			$p_url = untrailingslashit( strtolower( trim( (string) ( $qp['page'] ?? '' ) ) ) );
+			if ( '' !== $p_url && $p_url === $norm && ! empty( $qp['query'] ) ) {
+				$out[] = $qp;
+			}
+		}
+		usort(
+			$out,
+			function ( $a, $b ) {
+				return intval( $b['impressions'] ?? 0 ) <=> intval( $a['impressions'] ?? 0 );
+			}
+		);
+		return $out;
+	}
+
+	/**
+	 * Pick top related internal URLs on the same domain for Internal Link suggestions.
+	 *
+	 * @param array  $pages   Analytics pages list.
+	 * @param string $url     Current URL to exclude.
+	 * @param string $primary Primary query context.
+	 * @return string[]
+	 */
+	private function collect_related_internal_pages( array $pages, $url, $primary ) {
+		$norm_self = untrailingslashit( strtolower( $url ) );
+		$self_host = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
+		$tokens    = array_filter(
+			preg_split( '/\s+/u', strtolower( $primary ) ),
+			function ( $w ) {
+				return strlen( $w ) >= 3;
+			}
+		);
+
+		$scored = array();
+		foreach ( $pages as $pg ) {
+			$p_url = trim( (string) ( $pg['page'] ?? '' ) );
+			if ( '' === $p_url || untrailingslashit( strtolower( $p_url ) ) === $norm_self ) {
+				continue;
+			}
+			$p_host = strtolower( (string) wp_parse_url( $p_url, PHP_URL_HOST ) );
+			if ( '' !== $self_host && '' !== $p_host && $p_host !== $self_host ) {
+				continue;
+			}
+			$score = intval( $pg['sessions'] ?? 0 ) + intval( $pg['clicks'] ?? 0 );
+			$low_u = strtolower( $p_url );
+			foreach ( $tokens as $tk ) {
+				if ( false !== strpos( $low_u, $tk ) ) {
+					$score += 500;
+				}
+			}
+			$scored[] = array( 'url' => $p_url, 'score' => $score );
+		}
+
+		usort(
+			$scored,
+			function ( $a, $b ) {
+				return $b['score'] <=> $a['score'];
+			}
+		);
+
+		$lines = array();
+		foreach ( array_slice( $scored, 0, 8 ) as $row ) {
+			$lines[] = '- ' . $row['url'];
+		}
+		return $lines;
+	}
+}

@@ -81,22 +81,26 @@ class SEO_Web_Blog_Settings {
 			"\n",
 			array(
 				'- Đóng vai người viết nội dung và biên tập viên giàu kinh nghiệm.',
-				'- Giọng văn tự nhiên, gần gũi, chân thật như đang trò chuyện với người đọc.',
-				'- Tránh sáo rỗng, cấu trúc lặp lại, lối viết máy móc; thay đổi độ dài câu, chuyển ý mượt mà, thêm ví dụ thực tế và cảm xúc phù hợp.',
-				'- Tối ưu SEO, GEO, E-E-A-T và khả năng được trích dẫn trong Google AI Overview.',
-				'- Hiểu tâm lý khách quốc tế chuẩn bị du lịch Việt Nam.',
-				'- Nội dung độc quyền, có giá trị thực tế, không sao chép, không spam.',
-				'- Không đưa tên website bên ngoài vào nội dung bài.',
-				'- Tối ưu Focus Keyword và từ khóa liên quan tự nhiên.',
+				'- Giọng văn tự nhiên, gần gũi, chân thật như đang trò chuyện với người đọc nhưng vẫn rõ ràng, mạch lạc ở các phần tra cứu và FAQ.',
+				'- Tránh cụm từ sáo rỗng của AI ("Many travelers wonder", "seasoned travelers", "In today\'s fast-paced world", "Look no further", "Delve into", "Whether you\'re", "Have you ever wondered", "nestled within", "pristine tropical gem", "slice of paradise", "unforgettable glimpse"), tránh cấu trúc lặp lại máy móc; thay đổi độ dài câu linh hoạt, chuyển ý mượt mà, thêm ví dụ thực tế và cảm xúc phù hợp.',
+				'- Tuyệt đối không khuyên cho cá ăn ("fish feeding") hay chạm/đứng lên rạn san hô; tên địa phương tiếng Việt viết dạng "locally known in Vietnamese as [Name]" (không dùng "scientifically known as"); dùng chữ số cho thời gian/khoảng cách (20-25 minutes, 10 meters, 45 km) và chỉ dùng dấu gạch ngang "-".',
+				'- Tối ưu SEO, GEO, E-E-A-T và khả năng được Google trích dẫn lên AI Overview.',
+				'- Bám sát tâm lý khách quốc tế chuẩn bị đi du lịch Việt Nam (áp dụng linh hoạt đúng ngữ cảnh từng website và bài viết).',
+				'- Nội dung độc quyền, có giá trị thực tế, không vi phạm bản quyền, không sao chép, không bị coi là spam.',
+				'- Không đưa tên website bên ngoài vào nội dung bài dưới dạng nhắc thương hiệu đối thủ.',
+				'- Tối ưu Focus Keyword và từ khóa phụ tự nhiên; Focus Keyword xuất hiện ở câu đầu Overview, rải qua 2-3 H2/câu mở mục và 2-3 câu trả lời FAQ với mật độ 0.8% - 1.5% (không thấp, không nhồi nhét).',
 				'- Meta title và Meta description hấp dẫn, phù hợp search intent.',
 				'- SEO title tối đa 60 ký tự và ưu tiên độ rộng hiển thị không quá 580px.',
 				'- Meta description ưu tiên độ rộng không quá 920px.',
-				'- Focus Keyword xuất hiện tự nhiên ở phần đầu nội dung và xuyên suốt bài.',
-				'- Mật độ từ khóa hợp lý, không nhồi nhét.',
-				'- Có internal links phù hợp khi tồn tại URL liên quan đã xác minh.',
-				'- Có outbound link tới nguồn tham khảo đáng tin cậy khi thực sự cần thiết; không ép chèn link không liên quan và không đặt tất cả outbound links ở trạng thái nofollow.',
-				'- Không bịa nguồn, số liệu, trải nghiệm hoặc thông tin du lịch.',
-				'- Các section sau Quick Facts phải có heading đánh số 1., 2., 3....',
+				'- Có internal links phù hợp từ URL thực tế của site đích với anchor text Title Case.',
+				'- Có 1-2 dofollow outbound links tới bài Wikipedia (https://en.wikipedia.org/wiki/...) liên quan trong thân bài (không đặt trong đoạn GEO summary); không đặt tất cả outbound links ở trạng thái nofollow.',
+				'- Không bịa nguồn, số liệu, giá cả, giờ mở cửa, trải nghiệm hoặc thông tin du lịch.',
+				'- Mở bài (Overview) phải đi thẳng vào vấn đề trong 3 câu đầu, bám sát Focus Keyword và ưu tiên đưa ngay dữ kiện cốt lõi từ Ghi chú biên tập (vị trí, thời điểm đẹp, cách di chuyển, điểm nổi bật); cấm câu đệm sáo rỗng kiểu "If you are dreaming..." hay "In this guide, we will explore...".',
+				'- Ngay dưới mỗi H2 nội dung chính phải có đúng 2 câu tóm tắt AI/GEO hoàn chỉnh tổng cộng 45-55 từ (cấm thêm câu đệm thứ 3) trước khi triển khai chi tiết.',
+				'- Bài viết phải có ít nhất 1 bảng biểu tổng hợp/so sánh thực tế (table) đặt trong mục H2 Logistics/Pricing/Comparison (không đặt ở Section 1), có ít nhất 1 cột định lượng USD (ví dụ $25 - $45 USD, có thể kèm VND).',
+				'- Trải nghiệm đọc trên mobile: mỗi đoạn văn giữ ngắn gọn khoảng 3-4 dòng (2-4 câu, ~40-70 từ).',
+				'- Tổng độ dài nội dung chữ thực tế của bài viết (không tính thẻ HTML, shortcode hay comment block) tối thiểu 1.000 từ, đẹp nhất 1.000 - 1.200 từ (cho phép > 1.200 từ nếu có thêm bảng/ví dụ giá trị), phân bổ cân đối giữa Overview, Quick Facts, 3-5 H2 chính, 5 FAQs và Conclusion.',
+				'- Các section H2 sau Quick Facts đánh số nối tiếp 1., 2., 3.... và đánh số tiếp tục cho N. Frequently Asked Questions cùng (N+1). Conclusion.',
 			)
 		);
 	}
@@ -164,6 +168,9 @@ class SEO_Web_Blog_Settings {
 			'autoblog_enabled'        => 0,
 			'autoblog_frequency'      => 'daily',
 			'autoblog_max_per_run'    => 1,
+			'drive_folder_id'         => '',
+			'drive_max_images'        => 6,
+			'drive_allow_reuse'       => 0,
 			'updated_at'              => '',
 		);
 	}
@@ -210,14 +217,17 @@ class SEO_Web_Blog_Settings {
 	 * @return array { ai_provider: string, ai_model: string, ai_api_key: string, has_ai_api_key: bool }
 	 */
 	public function get_effective_ai_config( $web_id ) {
-		$global = class_exists( 'SEO_Web_Settings' )
-			? SEO_Web_Settings::get_ai_settings()
-			: array(
-				'ai_provider'    => 'fallback_seo_draft',
-				'ai_model'       => 'gpt-4o-mini',
-				'ai_api_key'     => '',
-				'has_ai_api_key' => false,
+		if ( ! class_exists( 'SEO_Web_Settings' ) ) {
+			$global = array(
+				'ai_provider'       => 'fallback_seo_draft',
+				'ai_model'          => 'gpt-4o-mini',
+				'ai_fallback_model' => '',
+				'ai_api_key'        => '',
+				'has_ai_api_key'    => false,
 			);
+		} else {
+			$global = SEO_Web_Settings::get_ai_settings();
+		}
 
 		if ( ! empty( $global['has_ai_api_key'] ) ) {
 			return $global;
@@ -355,6 +365,9 @@ class SEO_Web_Blog_Settings {
 				'autoblog_enabled'        => ! empty( $raw['autoblog_enabled'] ) ? 1 : 0,
 				'autoblog_frequency'      => $freq,
 				'autoblog_max_per_run'    => isset( $raw['autoblog_max_per_run'] ) ? max( 1, min( 5, intval( $raw['autoblog_max_per_run'] ) ) ) : 1,
+				'drive_folder_id'         => isset( $raw['drive_folder_id'] ) ? ( class_exists( 'SEO_Web_Google_Drive' ) ? SEO_Web_Google_Drive::parse_folder_id( $raw['drive_folder_id'] ) : sanitize_text_field( $raw['drive_folder_id'] ) ) : ( $existing['drive_folder_id'] ?? '' ),
+				'drive_max_images'        => isset( $raw['drive_max_images'] ) ? max( 0, min( 20, intval( $raw['drive_max_images'] ) ) ) : intval( $existing['drive_max_images'] ?? 6 ),
+				'drive_allow_reuse'       => array_key_exists( 'drive_allow_reuse', $raw ) ? ( ! empty( $raw['drive_allow_reuse'] ) ? 1 : 0 ) : intval( $existing['drive_allow_reuse'] ?? 0 ),
 				'updated_at'              => current_time( 'mysql' ),
 			)
 		);
