@@ -310,6 +310,11 @@ class SEO_Web_Blog_Autoblog
 		$item['search_intent'] = $intent_info['intent'];
 		$item['serp_context'] = $intent_info['serp_context'];
 		$item['content_type'] = 'blog';
+		if (!empty($override['blog_type'])) {
+			$item['blog_type'] = sanitize_key((string) $override['blog_type']);
+		} elseif (empty($item['blog_type'])) {
+			$item['blog_type'] = 'auto';
+		}
 		$item['target_site_url'] = $settings['target_site_url'] ?? '';
 		$item['verified_internal_links'] = $this->collect_verified_internal_links($web_id, $item, $settings);
 
@@ -915,16 +920,30 @@ class SEO_Web_Blog_Autoblog
 
 		$focus_kw = (string) ($item['focus_keyword'] ?? ($item['title'] ?? ''));
 		$kw_range = $this->calculate_focus_keyword_target_range($focus_kw, 1100);
+		$blog_type = sanitize_key((string) ($item['blog_type'] ?? 'auto'));
+		$bt_instruction = '';
+		if ('' !== $blog_type && 'auto' !== $blog_type && class_exists('SEO_Web_Blog_Settings') && method_exists('SEO_Web_Blog_Settings', 'get_skill_blog_type_definition')) {
+			$bt_def = SEO_Web_Blog_Settings::get_skill_blog_type_definition($blog_type);
+			if (!empty($bt_def['outline_markdown'])) {
+				$bt_instruction = sprintf(
+					"\nMandatory Selected Blog Type (%s - Section %s): Follow its exact Section 7 outline H2 order, table placement, and Quick Facts set:\n%s\n",
+					(string) ($bt_def['english_name'] ?? $blog_type),
+					(string) ($bt_def['section'] ?? '7'),
+					(string) $bt_def['outline_markdown']
+				);
+			}
+		}
 
 		$sys = '';
 		if ('' !== trim((string) $skill_rules)) {
 			$sys .= "=== MANDATORY RULES FROM SKILL.MD (MUST FOLLOW STRICTLY) ===\n" . trim((string) $skill_rules) . "\n\n";
 		}
 		$sys .= sprintf(
-			'You are an expert English SEO editor. Return ONLY a single valid JSON object matching {overview, quick_facts, sections[{heading, ai_summary, paragraphs, table, subsections, list}], faqs[5], conclusion}. Fix ALL listed SKILL.md violations while keeping: every ai_summary concise in 2-3 complete sentences (around 40-65 words, allowed 35-75 words) giving a direct answer to the H2 heading (avoid 1-sentence stubs <25 words or rambling >85 words / >=4 sentences); safe total length target of 1,050 - 1,250 visible words by enriching body paragraphs and FAQ answers with concrete traveler examples; Focus Keyword "%1$s" appearing %2$d - %3$d times naturally (1 in Overview sentence 1, 1-2 in H2 headings/body paragraphs, 1-2 in FAQ answers to stay strictly within 0.8%% - 1.8%% density); Overview <= 3 sentences; exactly 5 quick_facts; exactly 5 faqs; at least 1 USD table in a Logistics/Pricing/Comparison H2; 1-2 dofollow Wikipedia links in body paragraphs (never in ai_summary); zero em-dashes/en-dashes (use ASCII "-" only); zero banned cliches/anti-eco phrases.',
+			'You are an expert English SEO editor. Return ONLY a single valid JSON object matching {overview, quick_facts, sections[{heading, ai_summary, paragraphs, table, subsections, list}], faqs[5], conclusion}. Fix ALL listed SKILL.md violations while keeping: every ai_summary concise in 2-3 complete sentences (around 40-65 words, allowed 35-75 words) giving a direct answer to the H2 heading (avoid 1-sentence stubs <25 words or rambling >85 words / >=4 sentences); safe total length target of 1,050 - 1,250 visible words by enriching body paragraphs and FAQ answers with concrete traveler examples; Focus Keyword "%1$s" appearing %2$d - %3$d times naturally (1 in Overview sentence 1, 1-2 in H2 headings/body paragraphs, 1-2 in FAQ answers to stay strictly within 0.8%% - 1.8%% density); Overview <= 3 sentences; exactly 5 quick_facts; exactly 5 faqs; at least 1 USD table in a Logistics/Pricing/Comparison H2; 1-2 dofollow Wikipedia links in body paragraphs (never in ai_summary); zero em-dashes/en-dashes (use ASCII "-" only); zero banned cliches/anti-eco phrases.%4$s',
 			$focus_kw,
 			$kw_range['min'],
-			$kw_range['max']
+			$kw_range['max'],
+			$bt_instruction
 		);
 		$usr = sprintf(
 			"Focus Keyword: \"%s\" (minimum %d to %d natural occurrences for ~1,100 words: 1 in Overview sentence 1, 1-2 in H2 headings/body paragraphs, 1-2 in FAQ answers).\nTarget Safe Word Count: 1,050 - 1,250 visible words (add real traveler examples in body paragraphs and FAQ answers if short).\nVerified Internal Links (recommended if natural in body paragraphs): %s\nFix ALL listed SKILL.md violations below without breaking any passing rules. For any H2 ai_summary listed below, keep it to 2-3 concise complete sentences (around 40-65 words) answering the H2 heading directly:\n- %s\n\nCurrent Draft JSON:\n%s",
@@ -2461,6 +2480,41 @@ class SEO_Web_Blog_Autoblog
 			&& '' !== trim((string) ($seo_meta['rank_math_focus_keyword'] ?? '')));
 		$record_check($meta_ok, 'Mục 2: Thiếu dữ liệu SEO Meta (rank_math_title / rank_math_description / rank_math_focus_keyword).');
 
+		// 11. Blog Type Outline Compliance when explicitly selected (SKILL.md Section 7).
+		$selected_blog_type = sanitize_key((string) ($item['blog_type'] ?? 'auto'));
+		if ('' !== $selected_blog_type && 'auto' !== $selected_blog_type) {
+			$min_h2_by_type = array(
+				'destination_guide' => 4,
+				'ticket_price' => 4,
+				'food_guide' => 4,
+				'event_guide' => 4,
+				'weather_guide' => 5,
+				'other' => 4,
+			);
+			$req_h2 = $min_h2_by_type[$selected_blog_type] ?? 4;
+			$record_check(
+				count($sections) >= $req_h2,
+				sprintf('Mục 7 (%s): Hiện có %d H2 chính (loại blog này yêu cầu tối thiểu %d H2 theo outline chuẩn).', $selected_blog_type, count($sections), $req_h2)
+			);
+
+			if ('weather_guide' === $selected_blog_type) {
+				$has_temp_units = (1 === preg_match('/°\s*C\b|\bC\s*\//i', wp_strip_all_tags($gutenberg_content)) && 1 === preg_match('/°\s*F\b/i', wp_strip_all_tags($gutenberg_content)));
+				$record_check($has_temp_units, 'Mục 7.5 (Weather Guide): Thiếu quy đổi đồng thời đơn vị nhiệt độ °C và °F theo quy tắc dữ liệu thời tiết.');
+			} elseif ('food_guide' === $selected_blog_type) {
+				$has_h3_places = (false !== stripos($gutenberg_content, '<h3'));
+				$record_check($has_h3_places, 'Mục 7.3 (Food Guide): Thiếu các mục <h3> chi tiết từng quán ăn trong danh sách.');
+			} elseif ('event_guide' === $selected_blog_type) {
+				$has_when = false;
+				foreach ($sections as $sec) {
+					if (1 === preg_match('/\b(when|date|dates|schedule|timing)\b/i', (string) ($sec['heading'] ?? ''))) {
+						$has_when = true;
+						break;
+					}
+				}
+				$record_check($has_when, 'Mục 7.4 (Event Guide): Thiếu mục H2 trả lời thời điểm/lịch diễn ra sự kiện (When/Dates/Timing).');
+			}
+		}
+
 		$score = $total_checks > 0 ? (int) round(($passed_checks / $total_checks) * 100) : 0;
 
 		return array(
@@ -3088,6 +3142,19 @@ class SEO_Web_Blog_Autoblog
 		$sec_kw_list = $this->parse_secondary_keywords_list($item['secondary_keywords'] ?? '');
 		$editorial_notes = trim((string) ($item['notes'] ?? ''));
 		$kw_range = $this->calculate_focus_keyword_target_range($focus_kw, 1100);
+		$blog_type = sanitize_key((string) ($item['blog_type'] ?? 'auto'));
+		$blog_type_prompt_block = '';
+		if ('' !== $blog_type && 'auto' !== $blog_type && class_exists('SEO_Web_Blog_Settings') && method_exists('SEO_Web_Blog_Settings', 'get_skill_blog_type_definition')) {
+			$bt_def = SEO_Web_Blog_Settings::get_skill_blog_type_definition($blog_type);
+			if (!empty($bt_def['outline_markdown'])) {
+				$blog_type_prompt_block = sprintf(
+					"\nSelected Blog Type (MANDATORY - Section %s: %s):\nFollow this exact Section 7 outline, H2 sequence, table placement, and Quick Facts set (do NOT invent a different structure):\n%s\n",
+					(string) ($bt_def['section'] ?? '7'),
+					(string) ($bt_def['english_name'] ?? $blog_type),
+					(string) $bt_def['outline_markdown']
+				);
+			}
+		}
 
 		$sec_kw_instruction = !empty($sec_kw_list)
 			? sprintf(
@@ -3179,6 +3246,7 @@ class SEO_Web_Blog_Autoblog
 			. "Search Intent (auto-detected): %s.\n"
 			. "Topic Cluster: %s.\n"
 			. "Content Type: %s.\n"
+			. "%s"
 			. "Verified Internal Links Pool (from target site - pick 1 - 2 naturally if relevant):\n%s\n"
 			. "Target Audience: %s.\n"
 			. "Site Facts & Currency Guidance: %s\n"
@@ -3192,6 +3260,7 @@ class SEO_Web_Blog_Autoblog
 			(string) ($item['search_intent'] ?? 'Informational'),
 			(string) ($item['topic_cluster'] ?? ''),
 			(string) (!empty($item['content_type']) ? $item['content_type'] : 'blog'),
+			$blog_type_prompt_block,
 			$internal_links_text,
 			$audience,
 			'' !== $site_notes ? $site_notes : 'Use VND consistently for Vietnam prices if verified facts exist (otherwise focus on verified qualitative logistics; never fabricate numbers).',
@@ -3481,8 +3550,11 @@ class SEO_Web_Blog_Autoblog
 			. "\n\n=== OUTPUT & TECHNICAL CONSTRAINTS ===\n"
 			. "- Write all meta_title and meta_description in natural English for international travelers visiting Vietnam.\n"
 			. "- Strictly use standard ASCII hyphen '-' instead of em-dash '—' or en-dash '–'.\n"
+			. "- STRICT RANK MATH GREEN-ZONE LIMITS:\n"
+			. "  * meta_title: 50-60 characters AND <= 580px.\n"
+			. "  * meta_description: 120-150 characters (ABSOLUTE MAX 155 characters, ~780-890px, strictly <= 900px). Keep it concise in 1-2 short sentences with natural Focus Keyword + clear CTA. NEVER write 2-3 long sentences or stuffed lists that exceed 155 chars / 900px.\n"
 			. "- Return ONLY valid JSON (no markdown fences) matching Section 9 of SEO-META-SKILL.md with exactly 3 items in \"options\":\n"
-			. '{"blog_type":"destination_guide|ticket_price|food_guide","focus_keyword":"...","options":[{"angle":"...","meta_title":"...","title_length":55,"meta_description":"...","description_length":148,"reason":"..."}]}';
+			. '{"blog_type":"destination_guide|ticket_price|food_guide","focus_keyword":"...","options":[{"angle":"...","meta_title":"...","title_length":55,"meta_description":"...","description_length":142,"reason":"..."}]}';
 
 		$usr = sprintf(
 			"Current Year: %s\nTarget Site URL: %s\nFocus Keyword: %s\nSecondary Keywords: %s\nContent Cluster: %s\nDraft / Working Title: %s\nEditorial Brief / Notes: %s\nDetected Search Intent: %s\nSERP Context: %s\nGSC Related Queries: %s\nGA4 Related Pages: %s\nTrends: %s",
@@ -3549,33 +3621,88 @@ class SEO_Web_Blog_Autoblog
 			return new WP_Error('ai_meta_parse_failed', __('Gemini không trả về danh sách phương án Meta hợp lệ.', 'seo-web'));
 		}
 
-		$out = array();
+		$raw_rows = array();
+		$needs_shorten = false;
 		foreach (array_slice($rows, 0, 3) as $row) {
 			if (!is_array($row)) {
 				continue;
 			}
-			$raw_title = (string) ($row['meta_title'] ?? ($row['title'] ?? ''));
-			$raw_desc = (string) ($row['meta_description'] ?? ($row['description'] ?? ''));
-
-			$t = $this->sanitize_meta_suggestion_text($raw_title);
-			$d = $this->sanitize_meta_suggestion_text($raw_desc);
+			$t = $this->sanitize_meta_suggestion_text((string) ($row['meta_title'] ?? ($row['title'] ?? '')));
+			$d = $this->sanitize_meta_suggestion_text((string) ($row['meta_description'] ?? ($row['description'] ?? '')));
 			if ('' === $t || '' === $d) {
 				continue;
 			}
-			if (mb_strlen($t, 'UTF-8') > 60) {
-				$t = mb_substr($t, 0, 57, 'UTF-8') . '...';
+			$t_px = $this->estimate_serp_pixel_width($t, 20);
+			$d_px = $this->estimate_serp_pixel_width($d, 14);
+			if (mb_strlen($t, 'UTF-8') > 60 || $t_px > 580 || mb_strlen($d, 'UTF-8') > 155 || $d_px > 900) {
+				$needs_shorten = true;
 			}
-			if (mb_strlen($d, 'UTF-8') > 160) {
-				$d = mb_substr($d, 0, 157, 'UTF-8') . '...';
-			}
-
-			$out[] = array(
+			$raw_rows[] = array(
 				'angle' => sanitize_text_field((string) ($row['angle'] ?? 'SEO')),
 				'title' => $t,
 				'meta_description' => $d,
-				'title_length' => mb_strlen($t, 'UTF-8'),
-				'description_length' => mb_strlen($d, 'UTF-8'),
 				'reason' => sanitize_text_field((string) ($row['reason'] ?? '')),
+			);
+		}
+
+		// One-pass Gemini tightening if any option exceeds 155 chars / 900px (description) or 60 chars / 580px (title).
+		if ($needs_shorten && !empty($raw_rows)) {
+			$shorten_sys = 'You are an English SEO editor. Tighten the provided meta_title and meta_description options so EVERY meta_title is 50-60 chars (<= 580px) and EVERY meta_description is 125-150 chars (ABSOLUTE MAX 155 chars, <= 900px) while keeping the exact Focus Keyword and clear CTA. Return ONLY valid JSON: {"options":[{"angle":"...","meta_title":"...","meta_description":"...","reason":"..."}]}.';
+			$shorten_usr = sprintf(
+				"Focus Keyword: %s\nShorten any over-limit items cleanly into the Rank Math green zone (125-150 chars, <= 900px):\n%s",
+				$context['focus_keyword'],
+				wp_json_encode(array('options' => $raw_rows))
+			);
+			$short_res = $this->request_gemini_generate_content($api_key, $model_used, $shorten_sys, $shorten_usr, 35, true);
+			if (!is_wp_error($short_res)) {
+				$short_decoded = $this->decode_ai_json_payload($short_res);
+				$short_rows = (is_array($short_decoded) && isset($short_decoded['options']) && is_array($short_decoded['options']))
+					? $short_decoded['options']
+					: (is_array($short_decoded) ? $short_decoded : array());
+				if (!empty($short_rows)) {
+					$updated_rows = array();
+					foreach (array_slice($short_rows, 0, 3) as $sr) {
+						if (!is_array($sr)) {
+							continue;
+						}
+						$st = $this->sanitize_meta_suggestion_text((string) ($sr['meta_title'] ?? ($sr['title'] ?? '')));
+						$sd = $this->sanitize_meta_suggestion_text((string) ($sr['meta_description'] ?? ($sr['description'] ?? '')));
+						if ('' !== $st && '' !== $sd) {
+							$updated_rows[] = array(
+								'angle' => sanitize_text_field((string) ($sr['angle'] ?? 'SEO')),
+								'title' => $st,
+								'meta_description' => $sd,
+								'reason' => sanitize_text_field((string) ($sr['reason'] ?? '')),
+							);
+						}
+					}
+					if (!empty($updated_rows)) {
+						$raw_rows = $updated_rows;
+					}
+				}
+			}
+		}
+
+		$out = array();
+		foreach ($raw_rows as $item_row) {
+			$t = $this->smart_trim_meta_text($item_row['title'], 60, 580, 20);
+			$d = $this->smart_trim_meta_text($item_row['meta_description'], 155, 900, 14);
+			$t_chars = mb_strlen($t, 'UTF-8');
+			$d_chars = mb_strlen($d, 'UTF-8');
+			$t_px = $this->estimate_serp_pixel_width($t, 20);
+			$d_px = $this->estimate_serp_pixel_width($d, 14);
+
+			$out[] = array(
+				'angle' => $item_row['angle'],
+				'title' => $t,
+				'meta_description' => $d,
+				'title_length' => $t_chars,
+				'title_pixel_width' => $t_px,
+				'description_length' => $d_chars,
+				'char_count' => $d_chars,
+				'pixel_width' => $d_px,
+				'max_pixel' => 920,
+				'reason' => $item_row['reason'],
 			);
 		}
 
@@ -3584,6 +3711,104 @@ class SEO_Web_Blog_Autoblog
 			'model_used' => $model_used,
 			'suggestions' => $out,
 		);
+	}
+
+	/**
+	 * Estimate Google SERP pixel width (Arial 14px for description, 20px for title).
+	 *
+	 * @param string $text      Input text.
+	 * @param int    $font_size Font size in px (14 or 20).
+	 * @return int
+	 */
+	private function estimate_serp_pixel_width($text, $font_size = 14)
+	{
+		$str = (string) $text;
+		if ('' === $str) {
+			return 0;
+		}
+		$scale = ((float) $font_size) / 14.0;
+		$chars = preg_split('//u', $str, -1, PREG_SPLIT_NO_EMPTY);
+		if (!is_array($chars)) {
+			return (int) round(mb_strlen($str, 'UTF-8') * 7.8 * $scale);
+		}
+
+		$narrow = array(' ', 'i', 'l', 'I', 'j', 'f', 't', 'r', '.', ',', ':', ';', '!', '|', '\'', '"', '-', '(', ')');
+		$wide = array('m', 'w', 'M', 'W', 'G', 'O', 'Q', 'D', 'H', 'N', 'R', 'U', 'B', 'C', 'K', 'S', 'V', 'X', 'Y', 'Z', '@', '%', '&');
+
+		$px = 0.0;
+		foreach ($chars as $ch) {
+			if (in_array($ch, $narrow, true)) {
+				$px += 4.2;
+			} elseif (in_array($ch, $wide, true)) {
+				$px += 10.6;
+			} elseif (1 === preg_match('/^[A-Z]$/', $ch)) {
+				$px += 9.2;
+			} elseif (1 === preg_match('/^[0-9]$/', $ch)) {
+				$px += 7.8;
+			} else {
+				$px += 7.5;
+			}
+		}
+
+		return (int) round($px * $scale);
+	}
+
+	/**
+	 * Trim Meta Title or Description cleanly on sentence/word boundaries within char and pixel limits.
+	 *
+	 * @param string $text      Input text.
+	 * @param int    $max_chars Max character count.
+	 * @param int    $max_px    Max estimated pixel width.
+	 * @param int    $font_size Font size in px (14 or 20).
+	 * @return string
+	 */
+	private function smart_trim_meta_text($text, $max_chars = 155, $max_px = 900, $font_size = 14)
+	{
+		$clean = trim((string) $text);
+		if ('' === $clean) {
+			return '';
+		}
+		if (mb_strlen($clean, 'UTF-8') <= $max_chars && $this->estimate_serp_pixel_width($clean, $font_size) <= $max_px) {
+			return $clean;
+		}
+
+		// Prefer keeping complete sentences if they fit comfortably (>= 90 chars for description).
+		if ($max_chars >= 120 && preg_match_all('/[^.!?]+[.!?]/u', $clean, $sm) && count($sm[0]) > 1) {
+			$built = '';
+			foreach ($sm[0] as $sent) {
+				$cand = '' === $built ? trim($sent) : ($built . ' ' . trim($sent));
+				if (mb_strlen($cand, 'UTF-8') <= $max_chars && $this->estimate_serp_pixel_width($cand, $font_size) <= $max_px) {
+					$built = $cand;
+				} else {
+					break;
+				}
+			}
+			if ('' !== $built && mb_strlen($built, 'UTF-8') >= 90) {
+				return $built;
+			}
+		}
+
+		// Fallback: trim cleanly on word boundary without cutting mid-word.
+		$words = preg_split('/\s+/u', $clean, -1, PREG_SPLIT_NO_EMPTY);
+		if (!is_array($words) || empty($words)) {
+			return mb_substr($clean, 0, $max_chars, 'UTF-8');
+		}
+
+		$result = '';
+		foreach ($words as $w) {
+			$cand = '' === $result ? $w : ($result . ' ' . $w);
+			if (mb_strlen($cand, 'UTF-8') <= $max_chars && $this->estimate_serp_pixel_width($cand, $font_size) <= $max_px) {
+				$result = $cand;
+			} else {
+				break;
+			}
+		}
+
+		if ('' === $result) {
+			$result = mb_substr($clean, 0, $max_chars, 'UTF-8');
+		}
+
+		return rtrim($result, " \t\n\r\0\x0B,;:-");
 	}
 
 	/**

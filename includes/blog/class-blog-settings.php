@@ -307,6 +307,98 @@ class SEO_Web_Blog_Settings
 		);
 	}
 
+	/**
+	 * Parse blog types and outlines dynamically from Section 7 of SKILL.md.
+	 *
+	 * @return array<string,array>
+	 */
+	public static function get_skill_blog_types()
+	{
+		$types = array(
+			'auto' => array(
+				'slug' => 'auto',
+				'section' => '7.0',
+				'english_name' => 'Auto-detect from Focus Keyword',
+				'label' => __('Tự động nhận diện theo từ khóa (Mục 7.0)', 'seo-web'),
+				'h2_headings' => array(),
+				'outline_markdown' => '',
+			),
+		);
+
+		$skill_raw = self::get_claude_seo_skill_rules();
+		if (is_wp_error($skill_raw)) {
+			return $types;
+		}
+
+		$slug_map = array(
+			'7.1' => array('slug' => 'destination_guide', 'english_name' => 'Destination Guide'),
+			'7.2' => array('slug' => 'ticket_price', 'english_name' => 'Ticket Price'),
+			'7.3' => array('slug' => 'food_guide', 'english_name' => 'Food Guide'),
+			'7.4' => array('slug' => 'event_guide', 'english_name' => 'Event Guide'),
+			'7.5' => array('slug' => 'weather_guide', 'english_name' => 'Weather Guide'),
+		);
+
+		if (preg_match_all('/^###\s+(7\.[1-5])\s+([^\r\n]+)(.*?)(?=^###\s+7\.\d+|\z)/ms', $skill_raw, $matches, PREG_SET_ORDER)) {
+			foreach ($matches as $m) {
+				$sec_num = trim((string) $m[1]);
+				$raw_title = trim((string) $m[2]);
+				$body = trim((string) $m[3]);
+
+				$slug = $slug_map[$sec_num]['slug'] ?? sanitize_key(str_replace('.', '_', $sec_num));
+				$eng_name = $slug_map[$sec_num]['english_name'] ?? $raw_title;
+				if (preg_match('/\(([^)]+)\)/', $raw_title, $pm)) {
+					$eng_candidate = trim($pm[1]);
+					if (false !== stripos($eng_candidate, 'Guide') || false !== stripos($raw_title, 'Ticket Price')) {
+						$eng_name = false !== stripos($raw_title, 'Ticket Price') ? 'Ticket Price' : $eng_candidate;
+					}
+				}
+
+				$h2_headings = array();
+				if (preg_match_all('/^\|\s*\d+\s*\|\s*\*\*([^*|]+)\*\*\s*\|/m', $body, $hm)) {
+					foreach ($hm[1] as $h_title) {
+						$h2_headings[] = trim((string) $h_title);
+					}
+				}
+
+				$types[$slug] = array(
+					'slug' => $slug,
+					'section' => $sec_num,
+					'english_name' => $eng_name,
+					'label' => sprintf('%s (%s)', $raw_title, $sec_num),
+					'h2_headings' => $h2_headings,
+					'outline_markdown' => "### {$sec_num} {$raw_title}\n{$body}",
+				);
+			}
+		}
+
+		$types['other'] = array(
+			'slug' => 'other',
+			'section' => '7.0',
+			'english_name' => 'Other (Destination Guide fallback)',
+			'label' => __('Loại khác - dùng khung Destination Guide (7.0)', 'seo-web'),
+			'h2_headings' => $types['destination_guide']['h2_headings'] ?? array(),
+			'outline_markdown' => $types['destination_guide']['outline_markdown'] ?? '',
+		);
+
+		return $types;
+	}
+
+	/**
+	 * Resolve a single blog type definition from Section 7 of SKILL.md.
+	 *
+	 * @param string $blog_type Blog type slug.
+	 * @return array
+	 */
+	public static function get_skill_blog_type_definition($blog_type)
+	{
+		$types = self::get_skill_blog_types();
+		$key = sanitize_key((string) $blog_type);
+		if (isset($types[$key])) {
+			return $types[$key];
+		}
+		return $types['auto'];
+	}
+
 
 	/**
 	 * Resolve normalized target Site URL and WordPress Admin URL from CPT web_id.

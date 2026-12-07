@@ -20,7 +20,7 @@ class SEO_Web_Blog_Queue {
 	 * @var string
 	 */
 	const DB_VERSION_OPTION = 'seo_web_blog_queue_db_version';
-	const DB_VERSION        = '1.2.0';
+	const DB_VERSION        = '1.3.0';
 
 	/**
 	 * Allowed queue statuses.
@@ -67,6 +67,7 @@ class SEO_Web_Blog_Queue {
 			search_intent varchar(120) NOT NULL DEFAULT '',
 			topic_cluster varchar(150) NOT NULL DEFAULT '',
 			content_type varchar(80) NOT NULL DEFAULT '',
+			blog_type varchar(64) NOT NULL DEFAULT 'auto',
 			related_landing_page text NOT NULL,
 			notes text NOT NULL,
 			priority varchar(16) NOT NULL DEFAULT 'medium',
@@ -299,9 +300,10 @@ class SEO_Web_Blog_Queue {
 			);
 		}
 
-		$priority = in_array( $data['priority'] ?? '', self::ALLOWED_PRIORITIES, true ) ? $data['priority'] : 'medium';
-		$status   = in_array( $data['status'] ?? '', self::ALLOWED_STATUSES, true ) ? $data['status'] : 'idea';
-		$now      = current_time( 'mysql' );
+		$priority  = in_array( $data['priority'] ?? '', self::ALLOWED_PRIORITIES, true ) ? $data['priority'] : 'medium';
+		$status    = in_array( $data['status'] ?? '', self::ALLOWED_STATUSES, true ) ? $data['status'] : 'idea';
+		$blog_type = self::sanitize_blog_type( $data['blog_type'] ?? 'auto' );
+		$now       = current_time( 'mysql' );
 
 		$cat_ids = array();
 		if ( ! empty( $data['category_ids'] ) && is_array( $data['category_ids'] ) ) {
@@ -324,6 +326,7 @@ class SEO_Web_Blog_Queue {
 				'search_intent'        => sanitize_text_field( $data['search_intent'] ?? '' ),
 				'topic_cluster'        => sanitize_text_field( $data['topic_cluster'] ?? '' ),
 				'content_type'         => ! empty( $data['content_type'] ) ? sanitize_text_field( $data['content_type'] ) : 'blog',
+				'blog_type'            => $blog_type,
 				'related_landing_page' => esc_url_raw( $data['related_landing_page'] ?? '' ),
 				'notes'                => sanitize_textarea_field( $data['notes'] ?? '' ),
 				'priority'             => $priority,
@@ -337,7 +340,7 @@ class SEO_Web_Blog_Queue {
 				'created_at'           => $now,
 				'updated_at'           => $now,
 			),
-			array( '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s' )
+			array( '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s' )
 		);
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
@@ -424,6 +427,10 @@ class SEO_Web_Blog_Queue {
 			$update['meta_description'] = self::clean_plain_text( $data['meta_description'] );
 			$formats[]                  = '%s';
 		}
+		if ( array_key_exists( 'blog_type', $data ) ) {
+			$update['blog_type'] = self::sanitize_blog_type( $data['blog_type'] );
+			$formats[]           = '%s';
+		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->update( $table, $update, array( 'id' => $item_id ), $formats, array( '%d' ) );
@@ -463,6 +470,10 @@ class SEO_Web_Blog_Queue {
 		$edit_url   = ( $wp_post_id > 0 && function_exists( 'get_edit_post_link' ) ) ? (string) get_edit_post_link( $wp_post_id, 'raw' ) : '';
 		$cat_ids    = ! empty( $row['category_ids'] ) ? json_decode( (string) $row['category_ids'], true ) : array();
 		$cat_names  = ! empty( $row['category_names'] ) ? json_decode( (string) $row['category_names'], true ) : array();
+		$blog_type  = self::sanitize_blog_type( $row['blog_type'] ?? 'auto' );
+		$bt_def     = class_exists( 'SEO_Web_Blog_Settings' ) && method_exists( 'SEO_Web_Blog_Settings', 'get_skill_blog_type_definition' )
+			? SEO_Web_Blog_Settings::get_skill_blog_type_definition( $blog_type )
+			: array( 'label' => $blog_type );
 
 		return array(
 			'id'                   => (int) $row['id'],
@@ -474,6 +485,8 @@ class SEO_Web_Blog_Queue {
 			'search_intent'        => (string) $row['search_intent'],
 			'topic_cluster'        => (string) $row['topic_cluster'],
 			'content_type'         => (string) $row['content_type'],
+			'blog_type'            => $blog_type,
+			'blog_type_label'      => (string) ( $bt_def['label'] ?? $blog_type ),
 			'related_landing_page' => (string) $row['related_landing_page'],
 			'notes'                => (string) $row['notes'],
 			'priority'             => (string) $row['priority'],
@@ -488,6 +501,24 @@ class SEO_Web_Blog_Queue {
 			'created_at'           => (string) $row['created_at'],
 			'updated_at'           => (string) $row['updated_at'],
 		);
+	}
+
+	/**
+	 * Validate and sanitize blog_type against SKILL.md Section 7 types.
+	 *
+	 * @param string $blog_type Raw blog type slug.
+	 * @return string
+	 */
+	public static function sanitize_blog_type( $blog_type ) {
+		$slug = sanitize_key( (string) $blog_type );
+		if ( '' === $slug ) {
+			return 'auto';
+		}
+		if ( class_exists( 'SEO_Web_Blog_Settings' ) && method_exists( 'SEO_Web_Blog_Settings', 'get_skill_blog_types' ) ) {
+			$allowed = SEO_Web_Blog_Settings::get_skill_blog_types();
+			return isset( $allowed[ $slug ] ) ? $slug : 'auto';
+		}
+		return $slug;
 	}
 
 	/**

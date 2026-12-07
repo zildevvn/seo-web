@@ -285,7 +285,9 @@
 				fd.append('web_id', webId);
 				fd.append('focus_keyword', kw);
 				fd.append('secondary_keywords', bqSecInput ? bqSecInput.value.trim() : '');
+				const bqBlogTypeSel = document.getElementById('seo_web_bq_blog_type');
 				fd.append('topic_cluster', bqClusterInput ? bqClusterInput.value.trim() : '');
+				if (bqBlogTypeSel) fd.append('blog_type', bqBlogTypeSel.value || 'auto');
 
 				bqSuggestTitleBtn.disabled = true;
 				const orig = bqSuggestTitleBtn.textContent;
@@ -314,6 +316,9 @@
 												<span class="seo-web-ap-chip seo-web-ap-chip--ok">${escapeHtml(s.angle || 'SEO')}</span>
 												<strong>${escapeHtml(s.title)}</strong>
 												<div class="description">${escapeHtml(s.meta_description)}</div>
+												<div class="description" style="margin-top:2px;font-size:11px;">
+													${escapeHtml(String(s.char_count || (s.meta_description || '').length))} / 155 ký tự &bull; ${escapeHtml(String(s.pixel_width || 0))} / ${escapeHtml(String(s.max_pixel || 920))}px
+												</div>
 											</div>
 											<button type="button" class="button button-small seo-web-bq-apply-meta-btn" data-meta-idx="${idx}">Áp dụng</button>
 										</div>
@@ -490,6 +495,9 @@
 										<td>
 											<strong>${escapeHtml(it.title)}</strong>
 											${it.focus_keyword ? `<div><code>${escapeHtml(it.focus_keyword)}</code></div>` : ''}
+											<div style="margin-top:4px;">
+												<span class="seo-web-ap-chip">${escapeHtml(it.blog_type_label || it.blog_type || 'Tự động nhận diện theo từ khóa')}</span>
+											</div>
 											${it.meta_description ? `<div class="description">Meta Desc: ${escapeHtml(it.meta_description)}</div>` : ''}
 											${it.topic_cluster ? `<div class="description">Cluster: ${escapeHtml(it.topic_cluster)}</div>` : ''}
 											${it.notes ? `<div class="description">${escapeHtml(it.notes)}</div>` : ''}

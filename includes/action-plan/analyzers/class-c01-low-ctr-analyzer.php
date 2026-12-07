@@ -52,39 +52,63 @@ class SEO_Web_C01_Low_CTR_Analyzer implements SEO_Web_Analyzer_Interface {
 			? $analytics_context['query_pages']
 			: ( ! empty( $analytics_context['top_queries'] ) && is_array( $analytics_context['top_queries'] ) ? $analytics_context['top_queries'] : array() );
 
-		$targets = array();
+		$rows_by_url = array();
 		foreach ( $rows as $row ) {
-			$position    = isset( $row['position'] ) ? (float) $row['position'] : 0.0;
-			$impressions = isset( $row['impressions'] ) ? (int) $row['impressions'] : 0;
-			$clicks      = isset( $row['clicks'] ) ? (int) $row['clicks'] : 0;
-			$ctr         = isset( $row['ctr'] ) ? (float) $row['ctr'] : 0.0;
-			$keyword     = isset( $row['query'] ) ? sanitize_text_field( $row['query'] ) : '';
-			$url         = ! empty( $row['page'] ) ? esc_url_raw( $row['page'] ) : ( ! empty( $row['url'] ) ? esc_url_raw( $row['url'] ) : '' );
+			$url = ! empty( $row['page'] ) ? esc_url_raw( $row['page'] ) : ( ! empty( $row['url'] ) ? esc_url_raw( $row['url'] ) : '' );
+			if ( '' === $url || empty( $row['query'] ) ) {
+				continue;
+			}
+			$norm = untrailingslashit( strtolower( $url ) );
+			if ( ! isset( $rows_by_url[ $norm ] ) ) {
+				$rows_by_url[ $norm ] = array( 'url' => $url, 'queries' => array() );
+			}
+			$rows_by_url[ $norm ]['queries'][] = $row;
+		}
 
-			if ( '' === $keyword || $position <= 0 || $position > 10.0 || $impressions < 30 ) {
+		$targets = array();
+		foreach ( $rows_by_url as $bucket ) {
+			$url          = $bucket['url'];
+			$url_queries  = $bucket['queries'];
+			$focus_kw     = class_exists( 'SEO_Web_Action_Plan_Auditor' )
+				? SEO_Web_Action_Plan_Auditor::resolve_focus_keyword( $url )
+				: '';
+			$grouped      = class_exists( 'SEO_Web_Action_Plan_Auditor' )
+				? SEO_Web_Action_Plan_Auditor::group_url_gsc_queries( $url_queries, $focus_kw )
+				: array();
+
+			$primary_grp  = $grouped['primary'] ?? array();
+			$variant_grp  = $grouped['variant_related'] ?? array();
+			$p_imp        = intval( $primary_grp['impressions'] ?? 0 );
+			$p_pos        = floatval( $primary_grp['weighted_position'] ?? 0.0 );
+			$p_ctr        = floatval( $primary_grp['ctr'] ?? 0.0 );
+
+			// Only evaluate CTR against the primary group (or close variant_related if primary also has >= 30 imp).
+			// Never flag a URL solely because an isolated broad/variant query has low CTR when primary lacks data.
+			if ( $p_imp < 30 || $p_pos <= 0 || $p_pos > 10.0 ) {
 				continue;
 			}
 
-			// Expected CTR benchmark by position bracket.
 			$expected_ctr = 2.0;
-			if ( $position <= 3.0 ) {
+			if ( $p_pos <= 3.0 ) {
 				$expected_ctr = 5.0;
-			} elseif ( $position <= 5.0 ) {
+			} elseif ( $p_pos <= 5.0 ) {
 				$expected_ctr = 3.5;
 			}
 
-			if ( $ctr >= $expected_ctr ) {
+			if ( $p_ctr >= $expected_ctr ) {
 				continue;
 			}
 
 			$targets[] = array(
-				'url'         => $url,
-				'keyword'     => $keyword,
-				'position'    => round( $position, 1 ),
-				'impressions' => $impressions,
-				'clicks'      => $clicks,
-				'ctr'         => round( $ctr, 2 ),
-				'expected'    => $expected_ctr,
+				'url'           => $url,
+				'keyword'       => '' !== $focus_kw ? $focus_kw : sanitize_text_field( (string) ( $primary_grp['queries'][0]['query'] ?? '' ) ),
+				'position'      => round( $p_pos, 1 ),
+				'impressions'   => $p_imp,
+				'clicks'        => intval( $primary_grp['clicks'] ?? 0 ),
+				'ctr'           => round( $p_ctr, 2 ),
+				'expected'      => $expected_ctr,
+				'variant_imp'   => intval( $variant_grp['impressions'] ?? 0 ),
+				'variant_ctr'   => floatval( $variant_grp['ctr'] ?? 0.0 ),
 			);
 		}
 

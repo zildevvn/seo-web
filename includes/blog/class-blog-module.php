@@ -635,10 +635,26 @@ class SEO_Web_Blog_Module
 								<label for="seo_web_bq_sec"><?php esc_html_e('Nhóm từ khóa phụ', 'seo-web'); ?></label>
 								<input type="text" id="seo_web_bq_sec" name="secondary_keywords" class="regular-text" />
 							</div>
-							<div class="seo-web-field-row seo-web-field-row--full">
+							<div class="seo-web-field-row">
 								<label
 									for="seo_web_bq_cluster"><?php esc_html_e('Chủ đề / Content Cluster', 'seo-web'); ?></label>
 								<input type="text" id="seo_web_bq_cluster" name="topic_cluster" class="regular-text" />
+							</div>
+							<div class="seo-web-field-row">
+								<label
+									for="seo_web_bq_blog_type"><?php esc_html_e('Loại Blog (theo Mục 7 SKILL.md)', 'seo-web'); ?></label>
+								<select id="seo_web_bq_blog_type" name="blog_type" class="regular-text">
+									<?php
+									$skill_blog_types = class_exists('SEO_Web_Blog_Settings') && method_exists('SEO_Web_Blog_Settings', 'get_skill_blog_types')
+										? SEO_Web_Blog_Settings::get_skill_blog_types()
+										: array('auto' => array('label' => __('Tự động nhận diện theo từ khóa', 'seo-web')));
+									foreach ($skill_blog_types as $bt_slug => $bt_info):
+										?>
+										<option value="<?php echo esc_attr($bt_slug); ?>">
+											<?php echo esc_html($bt_info['label'] ?? $bt_slug); ?>
+										</option>
+									<?php endforeach; ?>
+								</select>
 							</div>
 							<div class="seo-web-field-row seo-web-field-row--full">
 								<div

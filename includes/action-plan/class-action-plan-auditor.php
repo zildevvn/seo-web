@@ -64,22 +64,37 @@ class SEO_Web_Action_Plan_Auditor {
 		$eng_raw        = floatval( $page_row['engagementRate'] ?? ( $task['current_metrics']['engagement_rate'] ?? ( $task['baseline_metrics']['engagement_rate'] ?? 0 ) ) );
 		$ga4_engagement = $eng_raw <= 1 ? round( $eng_raw * 100, 1 ) : round( $eng_raw, 1 );
 
-		// Extract primary_query & secondary_queries (Impressions >= 5) from query_pages matching URL.
-		$queries = $this->extract_url_queries( $analytics_context['query_pages'] ?? array(), $url );
-		$primary = ! empty( $queries[0]['query'] ) ? (string) $queries[0]['query'] : (string) ( $task['target_keyword'] ?? '' );
-		if ( '' === $primary ) {
-			$slug_part = trim( (string) wp_parse_url( $url, PHP_URL_PATH ), '/' );
-			$primary   = str_replace( array( '-', '_' ), ' ', basename( $slug_part ) );
-		}
-		$secondary_list = array();
-		foreach ( array_slice( $queries, 1, 10 ) as $q_item ) {
+		// 1. Resolve Focus Keyword strictly (never blindly pick an arbitrary GSC query).
+		$focus_keyword = self::resolve_focus_keyword( $url, $task );
+
+		// 2. Gather ALL GSC queries for this URL and classify into primary / variant_related / other.
+		$queries        = $this->extract_url_queries( $analytics_context['query_pages'] ?? array(), $url );
+		$grouped_gsc    = self::group_url_gsc_queries( $queries, $focus_keyword );
+		$primary_group  = $grouped_gsc['primary'];
+		$variant_group  = $grouped_gsc['variant_related'];
+		$other_group    = $grouped_gsc['other'];
+
+		$primary_query_text = $focus_keyword;
+		$secondary_list     = array();
+		foreach ( array_merge( $primary_group['queries'], $variant_group['queries'], $other_group['queries'] ) as $q_item ) {
 			if ( intval( $q_item['impressions'] ?? 0 ) >= 5 ) {
-				$secondary_list[] = sprintf( '%s (imp:%d, pos:%.1f)', $q_item['query'], intval( $q_item['impressions'] ), floatval( $q_item['position'] ?? 0 ) );
+				$secondary_list[] = sprintf(
+					'[%s] %s (imp:%d, clk:%d, ctr:%.2f%%, pos:%.1f)',
+					$q_item['group'] ?? 'other',
+					$q_item['query'],
+					intval( $q_item['impressions'] ),
+					intval( $q_item['clicks'] ?? 0 ),
+					floatval( $q_item['ctr'] ?? 0 ),
+					floatval( $q_item['position'] ?? 0 )
+				);
+			}
+			if ( count( $secondary_list ) >= 12 ) {
+				break;
 			}
 		}
 
 		// Related internal pages from same site (excluding current URL).
-		$related_pages = $this->collect_related_internal_pages( $analytics_context['pages'] ?? array(), $url, $primary );
+		$related_pages = $this->collect_related_internal_pages( $analytics_context['pages'] ?? array(), $url, $primary_query_text );
 
 		$headings_lines = ! empty( $deep['headings_list'] ) ? $deep['headings_list'] : array();
 		if ( ! empty( $deep['widget_h2_list'] ) ) {
@@ -91,6 +106,22 @@ class SEO_Web_Action_Plan_Auditor {
 
 		$title            = (string) ( $deep['title'] ?? '' );
 		$meta_description = (string) ( $deep['meta_description'] ?? '' );
+		$title_meta_eval  = self::evaluate_title_meta_recommendation( $title, $meta_description, $focus_keyword, $grouped_gsc );
+
+		$format_group_summary = function ( array $grp, $label ) {
+			if ( empty( $grp['queries'] ) ) {
+				return sprintf( '%s: Chưa có dữ liệu query GSC cho nhóm này.', $label );
+			}
+			return sprintf(
+				'%s: %d queries | Imp: %d | Clicks: %d | CTR: %.2f%% | Vị trí TB (trọng số Imp): %.1f',
+				$label,
+				count( $grp['queries'] ),
+				intval( $grp['impressions'] ),
+				intval( $grp['clicks'] ),
+				floatval( $grp['ctr'] ),
+				floatval( $grp['weighted_position'] )
+			);
+		};
 
 		return array(
 			'url'                    => $url,
@@ -102,7 +133,13 @@ class SEO_Web_Action_Plan_Auditor {
 			'avg_position'           => $avg_position,
 			'ga4_sessions'           => $ga4_sessions,
 			'ga4_engagement'         => $ga4_engagement,
-			'primary_query'          => $primary,
+			'focus_keyword'          => $focus_keyword,
+			'primary_query'          => $primary_query_text,
+			'gsc_group_summary'      => $format_group_summary( $primary_group, 'Nhóm primary' ) . "\n  "
+				. $format_group_summary( $variant_group, 'Nhóm variant_related' ) . "\n  "
+				. $format_group_summary( $other_group, 'Nhóm other' ),
+			'title_meta_verdict'     => $title_meta_eval['reason'],
+			'title_meta_action'      => $title_meta_eval['action'],
 			'secondary_queries'      => ! empty( $secondary_list ) ? implode( '; ', $secondary_list ) : 'Chưa có thêm truy vấn >= 5 impressions',
 			'title_len'              => function_exists( 'mb_strlen' ) ? mb_strlen( $title, 'UTF-8' ) : strlen( $title ),
 			'title'                  => '' !== $title ? $title : '[Không lấy được Title]',
@@ -129,8 +166,10 @@ class SEO_Web_Action_Plan_Auditor {
 			. "- **URL cần tối ưu:** %s\n"
 			. "- **Nhóm hiệu suất:** %s (Clicks: %d -> %d, Impressions: %d -> %d, Vị trí TB: %s)\n"
 			. "- **GA4:** Sessions: %d, Engagement Rate: %s%%\n"
-			. "- **Từ khóa trọng tâm (Primary Query đã lọc nhiễu):** %s\n"
-			. "- **Các từ khóa phụ từ GSC (Impressions >= 5):** %s\n"
+			. "- **Focus Keyword mục tiêu của URL:** %s\n"
+			. "- **Phân nhóm truy vấn GSC theo URL (Primary / Variant / Other):**\n  %s\n"
+			. "- **Đánh giá sơ bộ điều kiện sửa Title/Meta:** [%s] %s\n"
+			. "- **Chi tiết các truy vấn GSC của URL (Impressions >= 5):** %s\n"
 			. "- **Title hiện tại (%d ký tự):** %s\n"
 			. "- **Meta Description (%d ký tự):** %s\n"
 			. "- **Cấu trúc H1/H2 trong nội dung bài viết:**\n%s\n"
@@ -138,7 +177,7 @@ class SEO_Web_Action_Plan_Auditor {
 			. "- **Nội dung bài viết (Plain text / HTML sạch):**\n%s\n"
 			. "- **Danh sách các trang/tour/bài viết liên quan trên cùng website (để đi Internal Link):**\n%s\n\n"
 			. "### QUY TẮC BẮT BUỘC KHI PHÂN TÍCH & ĐỀ XUẤT:\n"
-			. "1. Không đoán mò, chỉ bám sát dữ liệu thật: Nếu Title (30-60 ký tự) và Meta Description (110-160 ký tự) đã đạt chuẩn và chứa Primary Query, hãy xác nhận GIỮ NGUYÊN. Nếu bài viết dài (>1.200 từ) và Engagement Rate GA4 cao (>60%%), tuyệt đối KHÔNG khuyên viết thêm cho dài; tập trung làm tươi dữ liệu (năm, giá USD/VND), tối ưu snippet/caption ảnh, sửa lỗi kỹ thuật và đi Internal Link.\n"
+			. "1. Không đoán mò & tách bạch Focus Keyword với GSC Query đơn lẻ: Tuyệt đối KHÔNG lấy một query biến thể/rộng đơn lẻ (như 'hoi an bridge') để kết luận Title/Meta kém hiệu quả cho Focus Keyword nếu nhóm primary chưa đủ dữ liệu. Nếu Title (30-60 ký tự) và Meta Description (110-160 ký tự) đã chứa Focus Keyword, khớp Search Intent và không có bằng chứng CTR thấp rõ ràng ở nhóm primary/biến thể sát nghĩa, hãy GIỮ NGUYÊN hoặc ghi rõ cần thu thập/đối chiếu thêm dữ liệu GSC của URL. Nếu bài viết dài (>1.200 từ) và Engagement Rate GA4 cao (>60%%), tuyệt đối KHÔNG khuyên viết thêm cho dài; tập trung làm tươi dữ liệu (năm, giá USD/VND), tối ưu snippet/caption ảnh, sửa lỗi kỹ thuật và đi Internal Link.\n"
 			. "2. Bắt lỗi chi tiết từng thành phần (Micro-Audit): Kiểm tra từng ảnh trong danh sách; chỉ rõ ảnh nào alt/caption thô/viết thường và viết sẵn Caption + Alt Text mới. Chỉ ra chính xác H2 cần cập nhật hoặc ghi rõ đạt chuẩn. Tách riêng mục Lưu ý kỹ thuật Theme/Plugin nếu có H2 rác ngoài nội dung bài hoặc lỗi lang/canonical.\n"
 			. "3. Kế hoạch Internal Link thực thi ngay: Chọn 2 trang nguồn cụ thể từ danh sách liên quan; với mỗi trang nguồn viết sẵn 1 đoạn văn mẫu (2-3 câu tiếng Anh tự nhiên) gắn sẵn Anchor Text chứa Primary Query trỏ về URL đang tối ưu.\n"
 			. "4. Hành động trên Google Search Console: Checklist thao tác cụ thể sau khi sửa (Xóa cache LiteSpeed -> URL Inspection -> Request Indexing).\n\n"
@@ -156,7 +195,10 @@ class SEO_Web_Action_Plan_Auditor {
 			$vars['avg_position'],
 			$vars['ga4_sessions'],
 			$vars['ga4_engagement'],
-			$vars['primary_query'],
+			$vars['focus_keyword'] ?? $vars['primary_query'],
+			$vars['gsc_group_summary'] ?? '',
+			strtoupper( (string) ( $vars['title_meta_action'] ?? 'keep' ) ),
+			$vars['title_meta_verdict'] ?? '',
 			$vars['secondary_queries'],
 			$vars['title_len'],
 			$vars['title'],
@@ -449,5 +491,228 @@ class SEO_Web_Action_Plan_Auditor {
 			$lines[] = '- ' . $row['url'];
 		}
 		return $lines;
+	}
+
+	/**
+	 * Resolve the true Focus Keyword for a URL without blindly picking an arbitrary GSC query.
+	 *
+	 * @param string $url  Target URL.
+	 * @param array  $task Optional task context.
+	 * @return string
+	 */
+	public static function resolve_focus_keyword( $url, array $task = array() ) {
+		$explicit = trim( (string) ( $task['focus_keyword'] ?? ( $task['target_keyword'] ?? '' ) ) );
+		if ( '' !== $explicit ) {
+			return sanitize_text_field( $explicit );
+		}
+
+		if ( function_exists( 'url_to_postid' ) && function_exists( 'get_post_meta' ) ) {
+			$post_id = url_to_postid( $url );
+			if ( $post_id > 0 ) {
+				$rm_kw = trim( (string) get_post_meta( $post_id, 'rank_math_focus_keyword', true ) );
+				if ( '' !== $rm_kw ) {
+					$parts = array_filter( array_map( 'trim', explode( ',', $rm_kw ) ) );
+					if ( ! empty( $parts[0] ) ) {
+						return sanitize_text_field( $parts[0] );
+					}
+				}
+				$yoast_kw = trim( (string) get_post_meta( $post_id, '_yoast_wpseo_focuskw', true ) );
+				if ( '' !== $yoast_kw ) {
+					return sanitize_text_field( $yoast_kw );
+				}
+			}
+		}
+
+		$slug_part = trim( (string) wp_parse_url( $url, PHP_URL_PATH ), '/' );
+		$base      = '' !== $slug_part ? basename( $slug_part ) : '';
+		$from_slug = trim( str_replace( array( '-', '_' ), ' ', $base ) );
+		return sanitize_text_field( $from_slug );
+	}
+
+	/**
+	 * Classify all GSC queries of a URL into primary, variant_related, and other,
+	 * computing group impressions, clicks, CTR, and impression-weighted average position.
+	 *
+	 * @param array  $url_queries   GSC query rows belonging to the URL.
+	 * @param string $focus_keyword Focus keyword for the URL.
+	 * @return array
+	 */
+	public static function group_url_gsc_queries( array $url_queries, $focus_keyword ) {
+		$groups = array(
+			'primary'         => array( 'queries' => array(), 'impressions' => 0, 'clicks' => 0, 'ctr' => 0.0, 'weighted_position' => 0.0, '_pos_weight' => 0.0 ),
+			'variant_related' => array( 'queries' => array(), 'impressions' => 0, 'clicks' => 0, 'ctr' => 0.0, 'weighted_position' => 0.0, '_pos_weight' => 0.0 ),
+			'other'           => array( 'queries' => array(), 'impressions' => 0, 'clicks' => 0, 'ctr' => 0.0, 'weighted_position' => 0.0, '_pos_weight' => 0.0 ),
+		);
+
+		$norm_kw   = strtolower( trim( (string) preg_replace( '/\s+/u', ' ', (string) $focus_keyword ) ) );
+		$kw_tokens = array_values(
+			array_filter(
+				preg_split( '/\s+/u', $norm_kw ),
+				function ( $t ) {
+					return strlen( $t ) >= 3;
+				}
+			)
+		);
+
+		foreach ( $url_queries as $row ) {
+			$q_raw  = trim( (string) ( $row['query'] ?? '' ) );
+			if ( '' === $q_raw ) {
+				continue;
+			}
+			$q_norm   = strtolower( trim( (string) preg_replace( '/\s+/u', ' ', $q_raw ) ) );
+			$q_tokens = array_values(
+				array_filter(
+					preg_split( '/\s+/u', $q_norm ),
+					function ( $t ) {
+						return strlen( $t ) >= 3;
+					}
+				)
+			);
+
+			$bucket = 'other';
+			if ( '' !== $norm_kw ) {
+				if ( $q_norm === $norm_kw ) {
+					$bucket = 'primary';
+				} elseif ( false !== strpos( $q_norm, $norm_kw ) && abs( count( $q_tokens ) - count( $kw_tokens ) ) <= 1 ) {
+					$bucket = 'primary';
+				} elseif ( ! empty( $kw_tokens ) ) {
+					$overlap = count( array_intersect( $kw_tokens, $q_tokens ) );
+					$ratio   = $overlap / max( 1, count( $kw_tokens ) );
+					if ( $overlap >= 2 || $ratio >= 0.5 ) {
+						$bucket = 'variant_related';
+					}
+				}
+			}
+
+			$imp   = max( 0, intval( $row['impressions'] ?? 0 ) );
+			$clk   = max( 0, intval( $row['clicks'] ?? 0 ) );
+			$pos   = max( 0.0, floatval( $row['position'] ?? 0.0 ) );
+			$ctr   = isset( $row['ctr'] ) ? floatval( $row['ctr'] ) : ( $imp > 0 ? round( ( $clk / $imp ) * 100, 2 ) : 0.0 );
+			$entry = array(
+				'query'       => $q_raw,
+				'group'       => $bucket,
+				'impressions' => $imp,
+				'clicks'      => $clk,
+				'ctr'         => round( $ctr, 2 ),
+				'position'    => round( $pos, 1 ),
+			);
+
+			$groups[ $bucket ]['queries'][]    = $entry;
+			$groups[ $bucket ]['impressions'] += $imp;
+			$groups[ $bucket ]['clicks']      += $clk;
+			$groups[ $bucket ]['_pos_weight'] += ( $pos * $imp );
+		}
+
+		foreach ( $groups as $k => $g ) {
+			$imp = $g['impressions'];
+			$clk = $g['clicks'];
+			$groups[ $k ]['ctr']               = $imp > 0 ? round( ( $clk / $imp ) * 100, 2 ) : 0.0;
+			$groups[ $k ]['weighted_position'] = $imp > 0 ? round( $g['_pos_weight'] / $imp, 1 ) : 0.0;
+			unset( $groups[ $k ]['_pos_weight'] );
+		}
+
+		return $groups;
+	}
+
+	/**
+	 * Evaluate whether Title/Meta optimization is justified by grouped GSC evidence and on-page intent.
+	 *
+	 * @param string $title            Current HTML title.
+	 * @param string $meta_description Current meta description.
+	 * @param string $focus_keyword    Resolved Focus Keyword.
+	 * @param array  $grouped_gsc      Output of group_url_gsc_queries().
+	 * @return array{action:string,reason:string}
+	 */
+	public static function evaluate_title_meta_recommendation( $title, $meta_description, $focus_keyword, array $grouped_gsc ) {
+		$t_len = function_exists( 'mb_strlen' ) ? mb_strlen( trim( (string) $title ), 'UTF-8' ) : strlen( trim( (string) $title ) );
+		$m_len = function_exists( 'mb_strlen' ) ? mb_strlen( trim( (string) $meta_description ), 'UTF-8' ) : strlen( trim( (string) $meta_description ) );
+
+		$low_title = strtolower( (string) $title );
+		$low_kw    = strtolower( trim( (string) $focus_keyword ) );
+		$has_kw    = '' === $low_kw || false !== strpos( $low_title, $low_kw );
+		if ( ! $has_kw && '' !== $low_kw ) {
+			$kw_parts = array_filter( preg_split( '/\s+/u', $low_kw ), function ( $w ) { return strlen( $w ) >= 3; } );
+			$matched  = 0;
+			foreach ( $kw_parts as $kp ) {
+				if ( false !== strpos( $low_title, $kp ) ) {
+					++$matched;
+				}
+			}
+			$has_kw = ! empty( $kw_parts ) && $matched === count( $kw_parts );
+		}
+
+		if ( ! $has_kw || $t_len < 30 || $t_len > 60 || $m_len < 110 || $m_len > 160 ) {
+			return array(
+				'action' => 'optimize',
+				'reason' => sprintf(
+					'Cần tối ưu Title/Meta: %s (Title: %d ký tự, Meta: %d ký tự).',
+					! $has_kw ? 'Title chưa chứa đầy đủ Focus Keyword "' . $focus_keyword . '"' : 'Độ dài Title/Meta chưa đạt chuẩn 30-60 / 110-160 ký tự',
+					$t_len,
+					$m_len
+				),
+			);
+		}
+
+		$p = $grouped_gsc['primary'] ?? array();
+		$v = $grouped_gsc['variant_related'] ?? array();
+
+		$p_imp = intval( $p['impressions'] ?? 0 );
+		$p_pos = floatval( $p['weighted_position'] ?? 0.0 );
+		$p_ctr = floatval( $p['ctr'] ?? 0.0 );
+
+		if ( $p_imp >= 30 && $p_pos > 0 && $p_pos <= 10.0 ) {
+			$expected = $p_pos <= 3.0 ? 5.0 : ( $p_pos <= 5.0 ? 3.5 : 2.0 );
+			if ( $p_ctr < $expected ) {
+				return array(
+					'action' => 'optimize',
+					'reason' => sprintf(
+						'Có bằng chứng rõ từ nhóm primary ("%s"): %d impressions, vị trí TB %.1f nhưng CTR chỉ %.2f%% (ngưỡng kỳ vọng >= %.1f%%). Nên tối ưu Title/Meta.',
+						$focus_keyword,
+						$p_imp,
+						$p_pos,
+						$p_ctr,
+						$expected
+					),
+				);
+			}
+			return array(
+				'action' => 'keep',
+				'reason' => sprintf(
+					'GIỮ NGUYÊN Title/Meta: Title đã chứa Focus Keyword "%s", độ dài chuẩn và CTR nhóm primary đạt %.2f%% (%d imp, vị trí %.1f).',
+					$focus_keyword,
+					$p_ctr,
+					$p_imp,
+					$p_pos
+				),
+			);
+		}
+
+		$v_imp = intval( $v['impressions'] ?? 0 );
+		$v_pos = floatval( $v['weighted_position'] ?? 0.0 );
+		$v_ctr = floatval( $v['ctr'] ?? 0.0 );
+
+		if ( $v_imp >= 50 && $v_pos > 0 && $v_pos <= 10.0 && $p_imp < 30 ) {
+			return array(
+				'action' => 'needs_more_gsc_data',
+				'reason' => sprintf(
+					'Nhóm primary ("%s") mới có %d impressions (chưa đủ kết luận); chỉ có nhóm biến thể variant_related (%d imp, pos %.1f, CTR %.2f%%). Cần thu thập/đối chiếu thêm dữ liệu GSC của URL thay vì ép đổi Title/Meta.',
+					$focus_keyword,
+					$p_imp,
+					$v_imp,
+					$v_pos,
+					$v_ctr
+				),
+			);
+		}
+
+		return array(
+			'action' => 'needs_more_gsc_data',
+			'reason' => sprintf(
+				'Title/Meta đã chứa Focus Keyword "%s" và đạt chuẩn độ dài, nhưng dữ liệu GSC cho nhóm primary (%d imp) và variant_related (%d imp) chưa đủ lớn. Cần thu thập/đối chiếu thêm dữ liệu GSC của URL thay vì ép đổi Title.',
+				$focus_keyword,
+				$p_imp,
+				$v_imp
+			),
+		);
 	}
 }
