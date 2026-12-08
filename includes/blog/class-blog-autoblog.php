@@ -2489,6 +2489,7 @@ class SEO_Web_Blog_Autoblog
 				'food_guide' => 4,
 				'event_guide' => 4,
 				'weather_guide' => 5,
+				'activities_guide' => 5,
 				'other' => 4,
 			);
 			$req_h2 = $min_h2_by_type[$selected_blog_type] ?? 4;
@@ -2503,6 +2504,9 @@ class SEO_Web_Blog_Autoblog
 			} elseif ('food_guide' === $selected_blog_type) {
 				$has_h3_places = (false !== stripos($gutenberg_content, '<h3'));
 				$record_check($has_h3_places, 'Mục 7.3 (Food Guide): Thiếu các mục <h3> chi tiết từng quán ăn trong danh sách.');
+			} elseif ('activities_guide' === $selected_blog_type) {
+				$has_h3_groups = (false !== stripos($gutenberg_content, '<h3'));
+				$record_check($has_h3_groups, 'Mục 7.6 (Activities Guide): Thiếu các mục <h3> phân nhóm khu vực / mùa / nhóm khách / lịch trình gợi ý.');
 			} elseif ('event_guide' === $selected_blog_type) {
 				$has_when = false;
 				foreach ($sections as $sec) {
@@ -3354,6 +3358,7 @@ class SEO_Web_Blog_Autoblog
 		$focus_kw = sanitize_text_field(trim((string) ($input['focus_keyword'] ?? '')));
 		$sec_kws = sanitize_text_field(trim((string) ($input['secondary_keywords'] ?? '')));
 		$cluster = sanitize_text_field(trim((string) ($input['topic_cluster'] ?? '')));
+		$blog_type = sanitize_key((string) ($input['blog_type'] ?? 'auto'));
 		$title = sanitize_text_field(trim((string) ($input['title'] ?? '')));
 		$notes = sanitize_textarea_field(trim((string) ($input['notes'] ?? '')));
 
@@ -3406,6 +3411,7 @@ class SEO_Web_Blog_Autoblog
 				'focus_keyword' => $focus_kw,
 				'secondary_keywords' => $sec_kws,
 				'topic_cluster' => $cluster,
+				'blog_type' => $blog_type,
 				'title' => $title,
 				'notes' => $notes,
 				'target_site_url' => $target_url,
@@ -3557,9 +3563,10 @@ class SEO_Web_Blog_Autoblog
 			. '{"blog_type":"destination_guide|ticket_price|food_guide","focus_keyword":"...","options":[{"angle":"...","meta_title":"...","title_length":55,"meta_description":"...","description_length":142,"reason":"..."}]}';
 
 		$usr = sprintf(
-			"Current Year: %s\nTarget Site URL: %s\nFocus Keyword: %s\nSecondary Keywords: %s\nContent Cluster: %s\nDraft / Working Title: %s\nEditorial Brief / Notes: %s\nDetected Search Intent: %s\nSERP Context: %s\nGSC Related Queries: %s\nGA4 Related Pages: %s\nTrends: %s",
+			"Current Year: %s\nTarget Site URL: %s\nSelected Blog Type: %s\nFocus Keyword: %s\nSecondary Keywords: %s\nContent Cluster: %s\nDraft / Working Title: %s\nEditorial Brief / Notes: %s\nDetected Search Intent: %s\nSERP Context: %s\nGSC Related Queries: %s\nGA4 Related Pages: %s\nTrends: %s",
 			gmdate('Y'),
 			!empty($context['target_site_url']) ? $context['target_site_url'] : 'None',
+			!empty($context['blog_type']) && 'auto' !== $context['blog_type'] ? $context['blog_type'] : 'auto-detect from keyword',
 			$context['focus_keyword'],
 			!empty($sec_kws) ? implode(', ', $sec_kws) : 'None',
 			!empty($context['topic_cluster']) ? $context['topic_cluster'] : 'None',

@@ -22,12 +22,21 @@ class SEO_Web_C01_Low_CTR_Analyzer implements SEO_Web_Analyzer_Interface {
 	private $checker;
 
 	/**
+	 * Shared Layer 1 SEO analysis engine.
+	 *
+	 * @var SEO_Web_SEO_Analysis_Engine
+	 */
+	private $engine;
+
+	/**
 	 * Constructor.
 	 *
-	 * @param SEO_Web_Live_Page_Checker|null $checker Optional live page checker.
+	 * @param SEO_Web_Live_Page_Checker|null   $checker Optional live page checker.
+	 * @param SEO_Web_SEO_Analysis_Engine|null $engine  Optional Layer 1 analysis engine.
 	 */
-	public function __construct( SEO_Web_Live_Page_Checker $checker = null ) {
+	public function __construct( SEO_Web_Live_Page_Checker $checker = null, SEO_Web_SEO_Analysis_Engine $engine = null ) {
 		$this->checker = $checker ? $checker : new SEO_Web_Live_Page_Checker();
+		$this->engine  = $engine ? $engine : new SEO_Web_SEO_Analysis_Engine( $this->checker );
 	}
 
 	/**
@@ -52,63 +61,105 @@ class SEO_Web_C01_Low_CTR_Analyzer implements SEO_Web_Analyzer_Interface {
 			? $analytics_context['query_pages']
 			: ( ! empty( $analytics_context['top_queries'] ) && is_array( $analytics_context['top_queries'] ) ? $analytics_context['top_queries'] : array() );
 
-		$rows_by_url = array();
-		foreach ( $rows as $row ) {
-			$url = ! empty( $row['page'] ) ? esc_url_raw( $row['page'] ) : ( ! empty( $row['url'] ) ? esc_url_raw( $row['url'] ) : '' );
-			if ( '' === $url || empty( $row['query'] ) ) {
+		$rows_by_url = SEO_Web_SEO_Analysis_Engine::index_queries_by_url( $rows );
+		$candidates  = array();
+
+		foreach ( $rows_by_url as $bucket ) {
+			// Pass 1 (without live crawl): Technical/GSC grouping & CTR pre-filter via Layer 1.
+			$pre = $this->engine->analyze_url(
+				$bucket['url'],
+				$analytics_context,
+				array(
+					'url_queries'     => $bucket['queries'],
+					'skip_live_check' => true,
+				)
+			);
+			$p   = $pre['ctr_position']['primary'];
+			if ( ! $p['has_enough_data'] || ! $p['is_page1'] || $p['ctr'] >= $p['expected_ctr'] ) {
 				continue;
 			}
-			$norm = untrailingslashit( strtolower( $url ) );
-			if ( ! isset( $rows_by_url[ $norm ] ) ) {
-				$rows_by_url[ $norm ] = array( 'url' => $url, 'queries' => array() );
-			}
-			$rows_by_url[ $norm ]['queries'][] = $row;
+
+			$candidates[] = array(
+				'url'           => $bucket['url'],
+				'queries'       => $bucket['queries'],
+				'focus_keyword' => $pre['focus_keyword']['keyword'],
+				'impressions'   => $p['impressions'],
+				'clicks'        => $p['clicks'],
+				'ctr'           => $p['ctr'],
+				'position'      => $p['weighted_position'],
+				'expected'      => $p['expected_ctr'],
+				'variant_imp'   => $pre['ctr_position']['variant_related']['impressions'],
+				'variant_ctr'   => $pre['ctr_position']['variant_related']['ctr'],
+			);
 		}
 
-		$targets = array();
-		foreach ( $rows_by_url as $bucket ) {
-			$url          = $bucket['url'];
-			$url_queries  = $bucket['queries'];
-			$focus_kw     = class_exists( 'SEO_Web_Action_Plan_Auditor' )
-				? SEO_Web_Action_Plan_Auditor::resolve_focus_keyword( $url )
-				: '';
-			$grouped      = class_exists( 'SEO_Web_Action_Plan_Auditor' )
-				? SEO_Web_Action_Plan_Auditor::group_url_gsc_queries( $url_queries, $focus_kw )
-				: array();
+		if ( empty( $candidates ) ) {
+			return array();
+		}
 
-			$primary_grp  = $grouped['primary'] ?? array();
-			$variant_grp  = $grouped['variant_related'] ?? array();
-			$p_imp        = intval( $primary_grp['impressions'] ?? 0 );
-			$p_pos        = floatval( $primary_grp['weighted_position'] ?? 0.0 );
-			$p_ctr        = floatval( $primary_grp['ctr'] ?? 0.0 );
+		usort(
+			$candidates,
+			static function ( $a, $b ) {
+				return $b['impressions'] <=> $a['impressions'];
+			}
+		);
+		$candidates = array_slice( $candidates, 0, 6 );
 
-			// Only evaluate CTR against the primary group (or close variant_related if primary also has >= 30 imp).
-			// Never flag a URL solely because an isolated broad/variant query has low CTR when primary lacks data.
-			if ( $p_imp < 30 || $p_pos <= 0 || $p_pos > 10.0 ) {
+		$urls            = array();
+		$keywords_by_url = array();
+		foreach ( $candidates as $c ) {
+			if ( ! empty( $c['url'] ) ) {
+				$urls[]                      = $c['url'];
+				$keywords_by_url[ $c['url'] ] = $c['focus_keyword'];
+			}
+		}
+
+		$live_checks     = $this->checker->inspect_urls( $urls, $keywords_by_url, 5, ! empty( $analytics_context['force_refresh'] ) );
+		$targets         = array();
+		$tech_blockers   = 0;
+		$total_imp       = 0;
+		$total_clicks    = 0;
+		$sum_ctr         = 0.0;
+		$sum_pos         = 0.0;
+
+		foreach ( $candidates as $c ) {
+			// Pass 2 (5-step Layer 1 full evaluation with live technical check + SERP intent).
+			$analysis = $this->engine->analyze_url(
+				$c['url'],
+				$analytics_context,
+				array(
+					'url_queries' => $c['queries'],
+					'live_check'  => $live_checks[ $c['url'] ] ?? array(),
+					'lookup_serp' => true,
+				)
+			);
+			$verdict  = $analysis['title_meta_evaluation'];
+			if ( 'keep' === $verdict['action'] || 'needs_more_gsc_data' === $verdict['action'] ) {
 				continue;
 			}
-
-			$expected_ctr = 2.0;
-			if ( $p_pos <= 3.0 ) {
-				$expected_ctr = 5.0;
-			} elseif ( $p_pos <= 5.0 ) {
-				$expected_ctr = 3.5;
+			if ( 'fix_technical_first' === $verdict['action'] ) {
+				++$tech_blockers;
 			}
 
-			if ( $p_ctr >= $expected_ctr ) {
-				continue;
-			}
+			$total_imp    += $c['impressions'];
+			$total_clicks += $c['clicks'];
+			$sum_ctr      += $c['ctr'];
+			$sum_pos      += $c['position'];
 
 			$targets[] = array(
-				'url'           => $url,
-				'keyword'       => '' !== $focus_kw ? $focus_kw : sanitize_text_field( (string) ( $primary_grp['queries'][0]['query'] ?? '' ) ),
-				'position'      => round( $p_pos, 1 ),
-				'impressions'   => $p_imp,
-				'clicks'        => intval( $primary_grp['clicks'] ?? 0 ),
-				'ctr'           => round( $p_ctr, 2 ),
-				'expected'      => $expected_ctr,
-				'variant_imp'   => intval( $variant_grp['impressions'] ?? 0 ),
-				'variant_ctr'   => floatval( $variant_grp['ctr'] ?? 0.0 ),
+				'url'           => $c['url'],
+				'keyword'       => $c['focus_keyword'],
+				'position'      => $c['position'],
+				'impressions'   => $c['impressions'],
+				'clicks'        => $c['clicks'],
+				'ctr'           => $c['ctr'],
+				'expected'      => $c['expected'],
+				'variant_imp'   => $c['variant_imp'],
+				'variant_ctr'   => $c['variant_ctr'],
+				'intent'        => $analysis['search_intent']['intent'],
+				'verdict'       => $verdict['action'],
+				'verdict_note'  => $verdict['reason'],
+				'serp'          => $analysis['search_intent']['serp'],
 			);
 		}
 
@@ -116,47 +167,16 @@ class SEO_Web_C01_Low_CTR_Analyzer implements SEO_Web_Analyzer_Interface {
 			return array();
 		}
 
-		usort(
-			$targets,
-			static function ( $a, $b ) {
-				return $b['impressions'] <=> $a['impressions'];
-			}
-		);
-		$targets = array_slice( $targets, 0, 6 );
-
-		$urls            = array();
-		$keywords_by_url = array();
-		$total_imp       = 0;
-		$total_clicks    = 0;
-		$sum_ctr         = 0.0;
-		$sum_pos         = 0.0;
-
-		foreach ( $targets as &$t ) {
-			$total_imp    += $t['impressions'];
-			$total_clicks += $t['clicks'];
-			$sum_ctr      += $t['ctr'];
-			$sum_pos      += $t['position'];
-			$t['serp']     = SEO_Web_SERP_Lookup::lookup( $t['keyword'] ?? '', $t['url'] ?? '' );
-			if ( ! empty( $t['url'] ) ) {
-				$urls[] = $t['url'];
-				if ( ! isset( $keywords_by_url[ $t['url'] ] ) ) {
-					$keywords_by_url[ $t['url'] ] = $t['keyword'];
-				}
-			}
-		}
-		unset( $t );
-
 		$count       = count( $targets );
 		$avg_ctr     = round( $sum_ctr / $count, 2 );
 		$avg_pos     = round( $sum_pos / $count, 1 );
-		$live_checks = $this->checker->inspect_urls( $urls, $keywords_by_url, 5, ! empty( $analytics_context['force_refresh'] ) );
-
 		$first_target  = $targets[0];
 		$sample_target = ! empty( $first_target['url'] ) ? $first_target['url'] : $first_target['keyword'];
+		$thresholds    = SEO_Web_SEO_Analysis_Engine::get_thresholds();
 
 		$diagnosis = sprintf(
 			/* translators: 1: target count, 2: total impressions, 3: avg ctr, 4: avg position */
-			__( 'Phát hiện %1$d mục tiêu đang có tổng %2$s lượt hiển thị ở Trang 1 (vị trí TB %4$.1f) nhưng CTR trung bình chỉ đạt %3$.2f%%. Việc tối ưu lại Title & Meta Description sẽ kéo thêm lượt click ngay mà chưa cần tăng hạng.', 'seo-web' ),
+			__( 'Phát hiện %1$d URL có nhóm truy vấn chính (primary) đạt tổng %2$s lượt hiển thị ở Trang 1 (vị trí TB %4$.1f) nhưng CTR trung bình chỉ đạt %3$.2f%%. Cần đối chiếu kỹ thuật, Focus Keyword và Search Intent trước khi điều chỉnh Title/Meta.', 'seo-web' ),
 			$count,
 			number_format_i18n( $total_imp ),
 			$avg_ctr,
@@ -164,16 +184,26 @@ class SEO_Web_C01_Low_CTR_Analyzer implements SEO_Web_Analyzer_Interface {
 		);
 
 		$steps = array(
+			$tech_blockers > 0
+				? sprintf(
+					__( 'Bước 1 (Kỹ thuật): Phát hiện %d URL có cảnh báo kỹ thuật (noindex hoặc lỗi HTTP) — khắc phục trạng thái index/canonical trước khi sửa Title/Meta.', 'seo-web' ),
+					$tech_blockers
+				)
+				: sprintf(
+					__( 'Bước 1 (Kỹ thuật & Snippet): Đối chiếu thẻ <title> (%d–%d ký tự) và Meta Description (%d–%d ký tự) thực tế trên %s.', 'seo-web' ),
+					intval( $thresholds['title_min_len'] ),
+					intval( $thresholds['title_max_len'] ),
+					intval( $thresholds['meta_min_len'] ),
+					intval( $thresholds['meta_max_len'] ),
+					$sample_target
+				),
 			sprintf(
-				__( 'Bước 1: Đối chiếu kết quả kiểm tra thực tế bên trên — ưu tiên sửa ngay các URL có thẻ <title> quá dài (>65 ký tự), quá ngắn (<30 ký tự) hoặc thiếu Meta Description (bắt đầu từ %s).', 'seo-web' ),
-				$sample_target
+				__( 'Bước 2 (Focus Keyword & Search Intent): Đảm bảo Title chứa tự nhiên Focus Keyword ("%s") và phản ánh đúng Search Intent (%s) của trang thay vì chạy theo từ khóa biến thể/nhiễu.', 'seo-web' ),
+				$first_target['keyword'],
+				$first_target['intent']
 			),
-			sprintf(
-				__( 'Bước 2: Viết lại SEO Title (50–60 ký tự) đưa từ khóa chính (ví dụ "%s") lên đầu và thêm yếu tố kích thích click như năm mới, bảng giá, đánh giá thực tế hoặc lợi ích khác biệt.', 'seo-web' ),
-				$first_target['keyword']
-			),
-			__( 'Bước 3: Cập nhật Meta Description (120–155 ký tự) nêu rõ giá trị nổi bật, giải đáp nhanh nhu cầu tìm kiếm và kết thúc bằng lời kêu gọi hành động (CTA) rõ ràng.', 'seo-web' ),
-			__( 'Bước 4: Lưu bài viết trên WordPress, xóa cache (nếu dùng plugin cache) và gửi Request Indexing trong Google Search Console để Google cập nhật snippet mới nhanh hơn.', 'seo-web' ),
+			__( 'Bước 3 (Meta Description theo đúng nội dung trang): Viết Meta Description súc tích đúng trọng tâm nội dung thực tế của trang; chỉ bổ sung thông tin cụ thể (như giá, lịch trình hoặc lời kêu gọi phù hợp) khi trang thực sự có dữ liệu đó.', 'seo-web' ),
+			__( 'Bước 4 (Xác minh): Lưu bài viết, xóa cache và dùng URL Inspection / Request Indexing trên Google Search Console, theo dõi CTR nhóm primary sau 14 ngày.', 'seo-web' ),
 		);
 
 		$priority = ( $total_imp >= 500 || $avg_pos <= 4.0 ) ? 'high' : 'medium';

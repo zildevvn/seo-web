@@ -336,9 +336,10 @@ class SEO_Web_Blog_Settings
 			'7.3' => array('slug' => 'food_guide', 'english_name' => 'Food Guide'),
 			'7.4' => array('slug' => 'event_guide', 'english_name' => 'Event Guide'),
 			'7.5' => array('slug' => 'weather_guide', 'english_name' => 'Weather Guide'),
+			'7.6' => array('slug' => 'activities_guide', 'english_name' => 'Activities Guide'),
 		);
 
-		if (preg_match_all('/^###\s+(7\.[1-5])\s+([^\r\n]+)(.*?)(?=^###\s+7\.\d+|\z)/ms', $skill_raw, $matches, PREG_SET_ORDER)) {
+		if (preg_match_all('/^###\s+(7\.[1-6])\s+([^\r\n]+)(.*?)(?=^###\s+7\.\d+|\z)/ms', $skill_raw, $matches, PREG_SET_ORDER)) {
 			foreach ($matches as $m) {
 				$sec_num = trim((string) $m[1]);
 				$raw_title = trim((string) $m[2]);

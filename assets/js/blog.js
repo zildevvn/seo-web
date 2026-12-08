@@ -463,6 +463,10 @@
 				{ value: 'wp_draft', label: 'Bản nháp WP' },
 				{ value: 'published', label: 'Đã đăng' },
 			];
+			const blogTypeSelectEl = document.getElementById('seo_web_bq_blog_type');
+			const blogTypeOptionsList = blogTypeSelectEl
+				? Array.from(blogTypeSelectEl.options).map((o) => ({ value: o.value, label: o.textContent.trim() }))
+				: [];
 
 			queueListWrap.innerHTML = `
 				<div class="seo-web-table-wrap">
@@ -478,6 +482,10 @@
 						<tbody>
 							${list.map((it) => {
 								const opts = statusOpts.map((o) => `<option value="${o.value}" ${it.status === o.value ? 'selected' : ''}>${o.label}</option>`).join('');
+								const currentBt = it.blog_type || 'auto';
+								const btOptsHtml = blogTypeOptionsList.length
+									? blogTypeOptionsList.map((bt) => `<option value="${escapeHtml(bt.value)}" ${currentBt === bt.value ? 'selected' : ''}>${escapeHtml(bt.label)}</option>`).join('')
+									: `<option value="${escapeHtml(currentBt)}" selected>${escapeHtml(it.blog_type_label || currentBt)}</option>`;
 								const wpLink = it.wp_edit_url
 									? `<a href="${escapeHtml(it.wp_edit_url)}" target="_blank" rel="noopener noreferrer" class="button button-small">Mở WP Editor</a>`
 									: (it.wp_post_url ? `<a href="${escapeHtml(it.wp_post_url)}" target="_blank" rel="noopener noreferrer" class="button button-small">Xem bài</a>` : '');
@@ -496,7 +504,7 @@
 											<strong>${escapeHtml(it.title)}</strong>
 											${it.focus_keyword ? `<div><code>${escapeHtml(it.focus_keyword)}</code></div>` : ''}
 											<div style="margin-top:4px;">
-												<span class="seo-web-ap-chip">${escapeHtml(it.blog_type_label || it.blog_type || 'Tự động nhận diện theo từ khóa')}</span>
+												<select class="seo-web-bq-blogtype-sel" data-bq-id="${escapeHtml(it.id)}" aria-label="Loại Blog" style="max-width:100%;font-size:12px;">${btOptsHtml}</select>
 											</div>
 											${it.meta_description ? `<div class="description">Meta Desc: ${escapeHtml(it.meta_description)}</div>` : ''}
 											${it.topic_cluster ? `<div class="description">Cluster: ${escapeHtml(it.topic_cluster)}</div>` : ''}
@@ -767,6 +775,27 @@
 		}
 		if (queueListWrap) {
 			queueListWrap.addEventListener('change', function (e) {
+				const btSel = e.target.closest('.seo-web-bq-blogtype-sel');
+				if (btSel) {
+					const itemId = btSel.getAttribute('data-bq-id');
+					const fd = new FormData();
+					fd.append('action', 'seo_web_blog_queue_update');
+					fd.append('nonce', config.nonce || '');
+					fd.append('item_id', itemId);
+					fd.append('blog_type', btSel.value);
+					btSel.disabled = true;
+					fetch(config.ajaxUrl || '', { method: 'POST', credentials: 'same-origin', body: fd })
+						.then((r) => r.json())
+						.then((res) => {
+							if (res && res.success && res.data && res.data.item) {
+								const idx = blogData.queue.findIndex((i) => String(i.id) === String(itemId));
+								if (idx !== -1) blogData.queue[idx] = res.data.item;
+								showNotice(queueNotice, 'Đã cập nhật Loại Blog cho bài viết.', 'success');
+							}
+						})
+						.finally(() => { btSel.disabled = false; });
+					return;
+				}
 				const sel = e.target.closest('.seo-web-bq-status-sel');
 				if (!sel) return;
 				const itemId = sel.getAttribute('data-bq-id');

@@ -24,6 +24,7 @@ require_once SEO_WEB_PATH . 'includes/class-crawler.php';
 require_once SEO_WEB_PATH . 'includes/action-plan/interface-seo-analyzer.php';
 require_once SEO_WEB_PATH . 'includes/action-plan/class-serp-lookup.php';
 require_once SEO_WEB_PATH . 'includes/action-plan/class-live-page-checker.php';
+require_once SEO_WEB_PATH . 'includes/action-plan/class-seo-analysis-engine.php';
 require_once SEO_WEB_PATH . 'includes/action-plan/class-action-plan-auditor.php';
 require_once SEO_WEB_PATH . 'includes/action-plan/analyzers/class-c01-low-ctr-analyzer.php';
 require_once SEO_WEB_PATH . 'includes/action-plan/analyzers/class-c02-page2-push-analyzer.php';
