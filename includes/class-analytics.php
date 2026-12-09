@@ -733,6 +733,63 @@ class SEO_Web_Analytics {
 			);
 		}
 
+		// Optional lightweight GA4 AI/GEO referral signal (non-blocking).
+		$ai_geo_signals = array(
+			'available'     => false,
+			'curr_sessions' => 0,
+			'prev_sessions' => 0,
+			'top_sources'   => array(),
+		);
+		if ( '' !== $ga4_property ) {
+			$ai_res = $this->google_api->query_ga4_run_report(
+				$ga4_property,
+				array(
+					'dateRanges'      => array(
+						array( 'startDate' => $curr_start, 'endDate' => $curr_end ),
+						array( 'startDate' => $prev_start, 'endDate' => $prev_end ),
+					),
+					'dimensions'      => array( array( 'name' => 'sessionSource' ) ),
+					'metrics'         => array( array( 'name' => 'sessions' ) ),
+					'dimensionFilter' => array(
+						'filter' => array(
+							'fieldName'    => 'sessionSource',
+							'stringFilter' => array(
+								'matchType'     => 'FULL_REGEXP',
+								'value'         => '.*(chatgpt|openai|perplexity|gemini|claude|copilot).*',
+								'caseSensitive' => false,
+							),
+						),
+					),
+					'limit'           => 20,
+				)
+			);
+			if ( ! is_wp_error( $ai_res ) ) {
+				$ai_geo_signals['available'] = true;
+				$ai_rows                     = ! empty( $ai_res['rows'] ) && is_array( $ai_res['rows'] ) ? $ai_res['rows'] : array();
+				$by_source                   = array();
+				foreach ( $ai_rows as $arow ) {
+					$src      = trim( (string) ( $arow['dimensionValues'][0]['value'] ?? '' ) );
+					$range_id = (string) ( $arow['dimensionValues'][1]['value'] ?? 'date_range_0' );
+					$sess     = (int) ( $arow['metricValues'][0]['value'] ?? 0 );
+					if ( 'date_range_1' === $range_id ) {
+						$ai_geo_signals['prev_sessions'] += $sess;
+					} else {
+						$ai_geo_signals['curr_sessions'] += $sess;
+						if ( '' !== $src && $sess > 0 ) {
+							$by_source[ $src ] = ( $by_source[ $src ] ?? 0 ) + $sess;
+						}
+					}
+				}
+				arsort( $by_source );
+				foreach ( array_slice( $by_source, 0, 5, true ) as $src_name => $src_sess ) {
+					$ai_geo_signals['top_sources'][] = array(
+						'source'   => $src_name,
+						'sessions' => $src_sess,
+					);
+				}
+			}
+		}
+
 		// Striking Distance (Position 4.0 to 15.0, sorted by Impressions DESC)
 		$striking_distance = array_values(
 			array_filter(
@@ -846,6 +903,19 @@ class SEO_Web_Analytics {
 		);
 
 		// 02. Keyword Analytics: Position Buckets & Movement
+		$prev_buckets = array(
+			'top_1_3'  => 0,
+			'top_4_10' => 0,
+		);
+		foreach ( $prev_queries as $pq_row ) {
+			$pq_pos = (float) ( $pq_row['position'] ?? 0.0 );
+			if ( $pq_pos > 0 && $pq_pos <= 3.0 ) {
+				++$prev_buckets['top_1_3'];
+			} elseif ( $pq_pos <= 10.0 ) {
+				++$prev_buckets['top_4_10'];
+			}
+		}
+
 		$buckets = array(
 			'top_1_3'     => array( 'count' => 0, 'clicks' => 0, 'impressions' => 0 ),
 			'top_4_10'    => array( 'count' => 0, 'clicks' => 0, 'impressions' => 0 ),
@@ -1023,6 +1093,10 @@ class SEO_Web_Analytics {
 				'start' => $curr_start,
 				'end'   => $curr_end,
 			),
+			'prev_period'          => array(
+				'start' => $prev_start,
+				'end'   => $prev_end,
+			),
 			'from_cache'           => false,
 			'fetched_at'           => current_time( 'mysql' ),
 			'errors'               => $errors,
@@ -1036,10 +1110,12 @@ class SEO_Web_Analytics {
 			'top_queries'          => array_slice( $queries, 0, 150 ),
 			'query_pages'          => array_slice( $query_pages, 0, 150 ),
 			'keyword_analytics'    => array(
-				'buckets'     => $buckets,
-				'movers_up'   => array_slice( $movers_up, 0, 20 ),
-				'movers_down' => array_slice( $movers_down, 0, 20 ),
+				'buckets'      => $buckets,
+				'prev_buckets' => $prev_buckets,
+				'movers_up'    => array_slice( $movers_up, 0, 20 ),
+				'movers_down'  => array_slice( $movers_down, 0, 20 ),
 			),
+			'geo_ai'               => $ai_geo_signals,
 			'landing_pages'        => array_slice( $merged_pages, 0, 100 ),
 			'declining_pages'      => array_slice( $declining_pages, 0, 30 ),
 			'conversions'          => $conversions,
@@ -1065,11 +1141,150 @@ class SEO_Web_Analytics {
 			$result['force_refresh'] = (bool) $force_refresh;
 			$result['action_plan']   = $this->action_plan->run( $web_id, $result );
 		}
+		$result['period_highlights'] = $this->build_period_highlights( $result );
 		if ( $this->growth_roadmap ) {
 			$result['growth_roadmap'] = $this->growth_roadmap->build( $web_id, $result );
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Build dynamic "Điểm sáng mới nhất trong kỳ" summary from real GSC, GA4/GEO, and Action Plan data.
+	 *
+	 * @param array $result Aggregated analytics payload.
+	 * @return array
+	 */
+	private function build_period_highlights( array $result ) {
+		$gsc       = $result['kpis']['gsc'] ?? array();
+		$ga4       = $result['kpis']['ga4'] ?? array();
+		$kw_data   = $result['keyword_analytics'] ?? array();
+		$buckets   = $kw_data['buckets'] ?? array();
+		$prev_b    = $kw_data['prev_buckets'] ?? array();
+		$movers_up = $kw_data['movers_up'] ?? array();
+		$pages     = $result['landing_pages'] ?? array();
+		$geo_ai    = $result['geo_ai'] ?? array();
+		$tasks     = $result['action_plan']['tasks'] ?? array();
+
+		$curr_top3  = (int) ( $buckets['top_1_3']['count'] ?? 0 );
+		$curr_top10 = $curr_top3 + (int) ( $buckets['top_4_10']['count'] ?? 0 );
+		$prev_top3  = (int) ( $prev_b['top_1_3'] ?? 0 );
+		$prev_top10 = $prev_top3 + (int) ( $prev_b['top_4_10'] ?? 0 );
+
+		$has_prev_gsc = ( (int) ( $gsc['prev_impressions'] ?? 0 ) > 0 || (int) ( $gsc['prev_clicks'] ?? 0 ) > 0 || $prev_top10 > 0 );
+		$has_ga4      = ( (int) ( $ga4['sessions'] ?? 0 ) > 0 || (int) ( $ga4['prev_sessions'] ?? 0 ) > 0 || ! empty( $geo_ai['available'] ) );
+
+		// Index completed Action Plan fixes by normalized URL/path and normalized keyword.
+		$fixed_by_url = array();
+		$fixed_by_kw  = array();
+		$has_recent_fix = false;
+		$now_ts         = time();
+
+		foreach ( $tasks as $t ) {
+			if ( ! is_array( $t ) || 'completed' !== ( $t['status'] ?? '' ) ) {
+				continue;
+			}
+			$impact      = is_array( $t['impact_tracking'] ?? null ) ? $t['impact_tracking'] : array();
+			$fixed_at    = trim( (string) ( $impact['completed_at'] ?? ( $t['updated_at'] ?? '' ) ) );
+			$fixed_ts    = ! empty( $impact['completed_ts'] ) ? (int) $impact['completed_ts'] : ( '' !== $fixed_at ? (int) strtotime( $fixed_at ) : 0 );
+			if ( $fixed_ts > 0 && ( $now_ts - $fixed_ts ) <= ( 3 * DAY_IN_SECONDS ) ) {
+				$has_recent_fix = true;
+			}
+
+			$snaps = ! empty( $impact['url_snapshots'] ) && is_array( $impact['url_snapshots'] )
+				? $impact['url_snapshots']
+				: ( ! empty( $t['checklist']['targets'] ) && is_array( $t['checklist']['targets'] ) ? $t['checklist']['targets'] : array() );
+
+			foreach ( $snaps as $sn ) {
+				$u = untrailingslashit( strtolower( trim( (string) ( $sn['url'] ?? ( $sn['path'] ?? '' ) ) ) ) );
+				if ( '' !== $u ) {
+					$fixed_by_url[ $u ] = $fixed_at;
+					$p                  = untrailingslashit( strtolower( (string) wp_parse_url( $u, PHP_URL_PATH ) ) );
+					if ( '' !== $p ) {
+						$fixed_by_url[ $p ] = $fixed_at;
+					}
+				}
+				$k = mb_strtolower( trim( (string) ( $sn['focus_keyword'] ?? ( $sn['keyword'] ?? '' ) ) ), 'UTF-8' );
+				if ( '' !== $k ) {
+					$fixed_by_kw[ $k ] = $fixed_at;
+				}
+			}
+		}
+
+		$growing_pages_count = 0;
+		$top_growing_page    = null;
+		foreach ( $pages as $pg ) {
+			$c_diff = (int) ( $pg['clicks'] ?? 0 ) - (int) ( $pg['prev_clicks'] ?? 0 );
+			$s_diff = (int) ( $pg['sessions'] ?? 0 ) - (int) ( $pg['prev_sessions'] ?? 0 );
+			if ( $c_diff > 0 || $s_diff > 0 ) {
+				++$growing_pages_count;
+				if ( null === $top_growing_page ) {
+					$top_growing_page = $pg;
+				}
+			}
+		}
+
+		$top_movers = array();
+		foreach ( array_slice( $movers_up, 0, 5 ) as $mv ) {
+			$q_norm   = mb_strtolower( trim( (string) ( $mv['query'] ?? '' ) ), 'UTF-8' );
+			$fixed_at = $fixed_by_kw[ $q_norm ] ?? '';
+			$top_movers[] = array(
+				'type'          => 'query',
+				'label'         => (string) ( $mv['query'] ?? '' ),
+				'prev_position' => round( floatval( $mv['prev_position'] ?? 0 ), 1 ),
+				'position'      => round( floatval( $mv['position'] ?? 0 ), 1 ),
+				'pos_change'    => round( floatval( $mv['pos_change'] ?? 0 ), 1 ),
+				'clicks'        => (int) ( $mv['clicks'] ?? 0 ),
+				'clicks_change' => (int) ( $mv['clicks_change'] ?? 0 ),
+				'impressions'   => (int) ( $mv['impressions'] ?? 0 ),
+				'fixed_at'      => $fixed_at,
+			);
+		}
+
+		if ( empty( $top_movers ) && null !== $top_growing_page ) {
+			$u_norm   = untrailingslashit( strtolower( (string) ( $top_growing_page['url'] ?? ( $top_growing_page['path'] ?? '' ) ) ) );
+			$p_norm   = untrailingslashit( strtolower( (string) wp_parse_url( $u_norm, PHP_URL_PATH ) ) );
+			$fixed_at = $fixed_by_url[ $u_norm ] ?? ( $fixed_by_url[ $p_norm ] ?? '' );
+			$top_movers[] = array(
+				'type'          => 'page',
+				'label'         => (string) ( $top_growing_page['url'] ?? ( $top_growing_page['path'] ?? '' ) ),
+				'prev_position' => round( floatval( $top_growing_page['prev_position'] ?? 0 ), 1 ),
+				'position'      => round( floatval( $top_growing_page['position'] ?? 0 ), 1 ),
+				'pos_change'    => round( floatval( $top_growing_page['prev_position'] ?? 0 ) - floatval( $top_growing_page['position'] ?? 0 ), 1 ),
+				'clicks'        => (int) ( $top_growing_page['clicks'] ?? 0 ),
+				'clicks_change' => (int) ( $top_growing_page['clicks'] ?? 0 ) - (int) ( $top_growing_page['prev_clicks'] ?? 0 ),
+				'impressions'   => (int) ( $top_growing_page['impressions'] ?? 0 ),
+				'fixed_at'      => $fixed_at,
+			);
+		}
+
+		$gsc_lag_note = $has_recent_fix
+			? __( 'Lưu ý: Có hạng mục vừa cập nhật/fix trong 3 ngày gần đây — dữ liệu GSC và tiến độ index thường cập nhật trễ 2-3 ngày.', 'seo-web' )
+			: __( 'Lưu ý: Dữ liệu Google Search Console thường có độ trễ 2-3 ngày so với thời điểm hiện tại.', 'seo-web' );
+
+		return array(
+			'period'         => $result['period'] ?? array(),
+			'prev_period'    => $result['prev_period'] ?? array(),
+			'has_prev_gsc'   => $has_prev_gsc,
+			'has_ga4'        => $has_ga4,
+			'gsc_lag_note'   => $gsc_lag_note,
+			'geo_ai'         => $geo_ai,
+			'top_buckets'    => array(
+				'top_1_3_curr' => $curr_top3,
+				'top_1_3_prev' => $prev_top3,
+				'top_1_3_diff' => $has_prev_gsc ? ( $curr_top3 - $prev_top3 ) : null,
+				'top_10_curr'  => $curr_top10,
+				'top_10_prev'  => $prev_top10,
+				'top_10_diff'  => $has_prev_gsc ? ( $curr_top10 - $prev_top10 ) : null,
+			),
+			'growth_summary' => array(
+				'movers_up_count'     => count( $movers_up ),
+				'growing_pages_count' => $growing_pages_count,
+				'clicks_diff'         => $has_prev_gsc ? ( (int) ( $gsc['clicks'] ?? 0 ) - (int) ( $gsc['prev_clicks'] ?? 0 ) ) : null,
+				'sessions_diff'       => $has_ga4 ? ( (int) ( $ga4['sessions'] ?? 0 ) - (int) ( $ga4['prev_sessions'] ?? 0 ) ) : null,
+			),
+			'top_movers'     => $top_movers,
+		);
 	}
 
 	/**
@@ -1330,6 +1545,18 @@ class SEO_Web_Analytics {
 								<span class="seo-web-kpi-card__delta"></span>
 							</div>
 						</article>
+					</section>
+
+					<section class="seo-web-card seo-web-highlights-card" id="seo-web-period-highlights" style="margin-bottom:20px;">
+						<div class="seo-web-card__header seo-web-card__header--split">
+							<div>
+								<h3><?php esc_html_e( 'Điểm sáng mới nhất trong kỳ', 'seo-web' ); ?></h3>
+								<p id="seo-web-highlights-period"><?php esc_html_e( 'Đang tổng hợp tín hiệu tăng trưởng từ dữ liệu thực tế...', 'seo-web' ); ?></p>
+							</div>
+						</div>
+						<div class="seo-web-card__body" id="seo-web-highlights-body">
+							<p class="description"><?php esc_html_e( 'Đang tải dữ liệu...', 'seo-web' ); ?></p>
+						</div>
 					</section>
 
 					<section class="seo-web-card seo-web-chart-card">

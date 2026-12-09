@@ -301,6 +301,78 @@
 			}
 		};
 
+		const renderPeriodHighlights = (payload) => {
+			const bodyEl = document.getElementById('seo-web-highlights-body');
+			const periodEl = document.getElementById('seo-web-highlights-period');
+			if (!bodyEl) return;
+
+			const hl = payload && payload.period_highlights ? payload.period_highlights : null;
+			if (!hl) {
+				const kw = (payload && payload.keyword_analytics) || {};
+				const top3 = (kw.buckets && kw.buckets.top_1_3 && kw.buckets.top_1_3.count) || 0;
+				const top10 = top3 + ((kw.buckets && kw.buckets.top_4_10 && kw.buckets.top_4_10.count) || 0);
+				if (periodEl && payload && payload.period) {
+					periodEl.textContent = `Kỳ ${payload.period.start} → ${payload.period.end} (Đang dùng cache cũ — bấm Làm mới để xem đối chiếu 2 kỳ đầy đủ)`;
+				}
+				bodyEl.innerHTML = `<p class="description">Hiện ghi nhận ${formatInt(top3)} từ khóa Top 1–3, ${formatInt(top10)} từ khóa Top 10 và ${formatInt((kw.movers_up || []).length)} từ khóa tăng hạng. Hãy bấm "Làm mới dữ liệu" để nạp đối chiếu 2 kỳ và tín hiệu GEO/AI mới nhất.</p>`;
+				return;
+			}
+
+			if (periodEl) {
+				const pStr = hl.period && hl.period.start ? `${hl.period.start} → ${hl.period.end}` : '—';
+				const prevStr = hl.has_prev_gsc && hl.prev_period && hl.prev_period.start
+					? ` so với kỳ trước (${hl.prev_period.start} → ${hl.prev_period.end})`
+					: ' (Chưa đủ dữ liệu kỳ trước để đối chiếu)';
+				periodEl.textContent = `Kỳ hiện tại: ${pStr}${prevStr}`;
+			}
+
+			const geo = hl.geo_ai || {};
+			const geoHtml = !hl.has_ga4
+				? '<span class="seo-web-ap-chip seo-web-ap-chip--warn">Chưa kết nối GA4</span>'
+				: (!geo.available
+					? '<span class="seo-web-ap-chip seo-web-ap-chip--warn">Chưa có dữ liệu AI Referral</span>'
+					: `<strong>${formatInt(geo.curr_sessions)} sessions</strong> (kỳ trước: ${formatInt(geo.prev_sessions)})${Array.isArray(geo.top_sources) && geo.top_sources.length ? ` — ${geo.top_sources.map((s) => `${escapeHtml(s.source)}: ${formatInt(s.sessions)}`).join(', ')}` : ''}`);
+
+			const tb = hl.top_buckets || {};
+			const fmtDiff = (d) => (d === null || d === undefined ? '<span class="description">(Chưa có kỳ trước)</span>' : (d > 0 ? `<span class="seo-web-ap-chip seo-web-ap-chip--ok">+${d}</span>` : (d < 0 ? `<span class="seo-web-ap-chip seo-web-ap-chip--err">${d}</span>` : '<span>0</span>')));
+			const gs = hl.growth_summary || {};
+			const movers = Array.isArray(hl.top_movers) ? hl.top_movers : [];
+
+			const moversHtml = movers.length
+				? `<ul class="seo-web-ap-checklist" style="margin-top:8px;">
+					${movers.map((m) => `<li><strong>${escapeHtml(m.label)}</strong>: vị trí ${Number(m.prev_position || 0).toFixed(1)} → ${Number(m.position || 0).toFixed(1)} (${m.pos_change > 0 ? '+' : ''}${Number(m.pos_change || 0).toFixed(1)} bậc), Clicks: ${formatInt(m.clicks)} (${m.clicks_change >= 0 ? '+' : ''}${formatInt(m.clicks_change)})${m.fixed_at ? ` <span class="seo-web-ap-chip seo-web-ap-chip--ok">Đã fix: ${escapeHtml(m.fixed_at)}</span>` : ''}</li>`).join('')}
+				   </ul>`
+				: '<p class="description" style="margin-top:8px;">Chưa có từ khóa hoặc URL nào tăng hạng nổi bật trong kỳ đối chiếu này.</p>';
+
+			bodyEl.innerHTML = `
+				<div class="seo-web-ap-impact-grid">
+					<div class="seo-web-ap-impact-stat">
+						<span>Tín hiệu GEO / AI Traffic (GA4)</span>
+						<div>${geoHtml}</div>
+					</div>
+					<div class="seo-web-ap-impact-stat">
+						<span>Nhóm Top 1–3</span>
+						<strong>${formatInt(tb.top_1_3_curr)} từ khóa</strong>
+						${fmtDiff(tb.top_1_3_diff)}
+					</div>
+					<div class="seo-web-ap-impact-stat">
+						<span>Nhóm Top 10</span>
+						<strong>${formatInt(tb.top_10_curr)} từ khóa</strong>
+						${fmtDiff(tb.top_10_diff)}
+					</div>
+					<div class="seo-web-ap-impact-stat">
+						<span>Nhóm đang tăng trưởng</span>
+						<strong>${formatInt(gs.movers_up_count)} từ khóa tăng hạng &bull; ${formatInt(gs.growing_pages_count)} trang tăng traffic</strong>
+					</div>
+				</div>
+				<div style="margin-top:10px;">
+					<strong>Từ khóa / URL tăng trưởng nổi bật nhất trong kỳ:</strong>
+					${moversHtml}
+				</div>
+				${hl.gsc_lag_note ? `<p class="description" style="margin-top:8px;">${escapeHtml(hl.gsc_lag_note)}</p>` : ''}
+			`;
+		};
+
 		const renderKpis = (kpis) => {
 			const gsc = (kpis && kpis.gsc) || {};
 			const ga4 = (kpis && kpis.ga4) || {};
@@ -1070,6 +1142,7 @@
 						}
 
 						renderKpis(currentPayload.kpis);
+						renderPeriodHighlights(currentPayload);
 						renderTrendChart(currentPayload.trend);
 						renderKeywordAnalytics(currentPayload.keyword_analytics);
 						renderQueriesTable();
@@ -1391,12 +1464,29 @@
 			const isDrop = ruleType === 'c04_traffic_drop';
 			const isEng = ruleType === 'c03_engagement_gap';
 			const hasSerpCol = !isDrop && targets.some((t) => t.serp && t.serp.google_search_url);
+			const hasVerdictCol = !isDrop && !isEng && targets.some((t) => t.verdict || t.verdict_note || t.intent);
+
+			const verdictBadge = (t) => {
+				const v = String(t.verdict || '');
+				const map = {
+					optimize: { cls: 'warn', text: 'Cần tối ưu Title/Meta' },
+					fix_technical_first: { cls: 'err', text: 'Sửa kỹ thuật trước' },
+					improve_ranking_intent: { cls: 'warn', text: 'Cải thiện thứ hạng & Intent' },
+					keep: { cls: 'ok', text: 'Giữ nguyên Title/Meta' },
+					needs_more_gsc_data: { cls: 'warn', text: 'Theo dõi thêm dữ liệu GSC' },
+				};
+				const meta = map[v] || (v ? { cls: 'warn', text: v } : null);
+				const chip = meta ? `<span class="seo-web-ap-chip seo-web-ap-chip--${meta.cls}">${escapeHtml(meta.text)}</span>` : '';
+				const intentChip = t.intent ? `<span class="seo-web-ap-chip seo-web-ap-chip--ok" style="margin-left:4px;">${escapeHtml(t.intent)}</span>` : '';
+				const note = t.verdict_note ? `<div class="description" style="margin-top:4px;font-size:12px;">${escapeHtml(t.verdict_note)}</div>` : '';
+				return `${chip}${intentChip}${note}` || '—';
+			};
 
 			const headerCols = isDrop
 				? '<th>URL mục tiêu</th><th class="num">Clicks kỳ trước</th><th class="num">Clicks kỳ này</th><th class="num">Chênh lệch</th><th class="num">Vị trí</th>'
 				: isEng
 					? `<th>URL mục tiêu</th><th class="num">Organic Sessions</th><th class="num">Clicks (GSC)</th><th class="num">Engagement Rate</th><th class="num">Thời gian TB</th>${hasSerpCol ? '<th>SERP Lookup</th>' : ''}`
-					: `<th>URL mục tiêu</th><th>Từ khóa</th><th class="num">Vị trí</th><th class="num">Impressions</th><th class="num">Clicks</th><th class="num">CTR</th>${hasSerpCol ? '<th>SERP Lookup</th>' : ''}`;
+					: `<th>URL mục tiêu</th><th>Từ khóa</th><th class="num">Vị trí</th><th class="num">Impressions</th><th class="num">Clicks</th><th class="num">CTR</th>${hasVerdictCol ? '<th>Trạng thái &amp; Nhận định</th>' : ''}${hasSerpCol ? '<th>SERP Lookup</th>' : ''}`;
 
 			const rowsHtml = targets
 				.map((t) => {
@@ -1439,6 +1529,7 @@
 							<td class="num">${formatInt(t.impressions)}</td>
 							<td class="num">${formatInt(t.clicks)}</td>
 							<td class="num">${Number(t.ctr || 0).toFixed(2)}%</td>
+							${hasVerdictCol ? `<td>${verdictBadge(t)}</td>` : ''}
 							${serpCell}
 						</tr>
 					`;
@@ -1647,6 +1738,8 @@
 					if (t.impressions !== undefined) parts.push(`Impr: ${t.impressions}`);
 					if (t.clicks !== undefined) parts.push(`Clicks: ${t.clicks}`);
 					if (t.ctr !== undefined) parts.push(`CTR: ${t.ctr}%`);
+					if (t.intent) parts.push(`Intent: ${t.intent}`);
+					if (t.verdict_note) parts.push(`Nhận định: ${t.verdict_note}`);
 					if (t.sessions !== undefined) parts.push(`Sessions: ${t.sessions}`);
 					if (t.engagement_rate !== undefined) parts.push(`EngRate: ${t.engagement_rate}%`);
 					if (t.prev_clicks !== undefined) parts.push(`Kỳ trước: ${t.prev_clicks} -> Kỳ này: ${t.clicks}`);
@@ -1731,8 +1824,23 @@
 		const renderImpactWindowBox = (cp) => {
 			if (!cp || cp.status !== 'completed' || !cp.before || !cp.after) return '';
 			const d = cp.deltas || {};
-			const isPositive = cp.verdict === 'positive';
-			const verdictCls = isPositive ? 'ok' : 'err';
+			const v = String(cp.verdict || '');
+			const verdictCls = (v === 'improved' || v === 'positive')
+				? 'ok'
+				: ((v === 'monitoring' || v === 'no_clear_change') ? 'warn' : 'err');
+			const nextStepsHtml = Array.isArray(cp.next_steps) && cp.next_steps.length
+				? `<ul class="seo-web-ap-checklist" style="margin-top:8px;">${cp.next_steps.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul>`
+				: '';
+			const liveCompHtml = Array.isArray(cp.live_comparison) && cp.live_comparison.length
+				? `<div class="description" style="margin-top:6px;">${cp.live_comparison.map((lc) => {
+					const flags = [
+						lc.still_noindex ? 'Cảnh báo: vẫn còn noindex' : 'Index: bình thường',
+						lc.title_changed ? 'Title đã cập nhật' : 'Title giữ nguyên',
+						lc.meta_changed ? 'Meta đã cập nhật' : 'Meta giữ nguyên',
+					];
+					return `&bull; <code>${escapeHtml(lc.url)}</code>: ${escapeHtml(flags.join(' | '))}`;
+				}).join('<br>')}</div>`
+				: '';
 
 			return `
 				<div class="seo-web-ap-impact-window">
@@ -1742,6 +1850,11 @@
 						<span class="seo-web-ap-chip seo-web-ap-chip--${verdictCls}">${escapeHtml(cp.verdict_label || '')}</span>
 					</div>
 					<div class="seo-web-ap-impact-grid">
+						<div class="seo-web-ap-impact-stat">
+							<span>Impressions</span>
+							<strong>${formatInt(cp.before.impressions)} → ${formatInt(cp.after.impressions)}</strong>
+							${renderImpactDelta(d.impressions_diff, '')}
+						</div>
 						<div class="seo-web-ap-impact-stat">
 							<span>Clicks</span>
 							<strong>${formatInt(cp.before.clicks)} → ${formatInt(cp.after.clicks)}</strong>
@@ -1769,6 +1882,8 @@
 						</div>
 					</div>
 					${cp.summary ? `<p class="seo-web-ap-impact-summary">${escapeHtml(cp.summary)}</p>` : ''}
+					${liveCompHtml}
+					${nextStepsHtml}
 				</div>
 			`;
 		};
@@ -1778,15 +1893,19 @@
 			if (!impact) return '';
 
 			if (task.status !== 'completed') {
+				const preSnap = impact.pre_fix_snapshot && Array.isArray(impact.pre_fix_snapshot.url_snapshots) && impact.pre_fix_snapshot.url_snapshots.length
+					? `<div class="description" style="margin-top:4px;">Đã chụp Baseline Snapshot trước khi fix (${escapeHtml(impact.pre_fix_snapshot.captured_at || '')}): ${impact.pre_fix_snapshot.url_snapshots.slice(0, 3).map((s) => `<code>${escapeHtml(s.focus_keyword || s.url)}</code> (Pos ${Number((s.primary_group && s.primary_group.position) || 0).toFixed(1)}, CTR ${Number((s.primary_group && s.primary_group.ctr) || 0).toFixed(2)}%)`).join(', ')}</div>`
+					: '';
 				if (impact.last_round && impact.last_round.checkpoint) {
 					return `
 						<div class="seo-web-ap-section seo-web-ap-impact-box seo-web-ap-impact-box--reopened">
 							<h5 class="seo-web-ap-section__title">Đang tối ưu lần ${escapeHtml(impact.round || 2)} (Lưu kết quả đo lường lần ${escapeHtml(impact.last_round.round || 1)})</h5>
+							${preSnap}
 							${renderImpactWindowBox(impact.last_round.checkpoint)}
 						</div>
 					`;
 				}
-				return '';
+				return preSnap ? `<div class="seo-web-ap-section seo-web-ap-impact-box">${preSnap}</div>` : '';
 			}
 
 			const nowSec = Math.floor(Date.now() / 1000);
@@ -1819,8 +1938,15 @@
 				|| (cp14 && cp14.status === 'completed' ? cp14 : null)
 				|| manualCp;
 
-			const reopenBtnHtml = latestEval && latestEval.verdict === 'underperformed'
+			const reopenBtnHtml = latestEval && (latestEval.verdict === 'needs_review' || latestEval.verdict === 'underperformed')
 				? `<button type="button" class="button seo-web-ap-reopen-btn" data-task-id="${escapeHtml(task.id)}">Mở lại &amp; Tối ưu lần 2</button>`
+				: '';
+			const snapList = Array.isArray(impact.url_snapshots) && impact.url_snapshots.length
+				? `<div class="description" style="margin-bottom:8px;"><strong>Baseline Snapshot (${escapeHtml(impact.completed_at || '')}):</strong> ${impact.url_snapshots.slice(0, 3).map((s) => {
+					const pg = s.primary_group || {};
+					const ts = s.technical_snapshot || {};
+					return `<code>${escapeHtml(s.focus_keyword || s.url)}</code> (Pos ${Number(pg.position || 0).toFixed(1)}, Impr ${formatInt(pg.impressions)}, CTR ${Number(pg.ctr || 0).toFixed(2)}%${ts.title ? `, Title ${ts.title_len || ts.title.length}ch` : ''})`;
+				}).join(' • ')}</div>`
 				: '';
 
 			return `
@@ -1829,6 +1955,7 @@
 						<h5 class="seo-web-ap-section__title">Theo dõi hiệu quả sau tối ưu (14–28 ngày)</h5>
 						${progressBadge}
 					</div>
+					${snapList}
 					${windowsHtml || '<p class="description">Hệ thống sẽ tự động đối chiếu dữ liệu GSC &amp; GA4 hàng ngày khi đủ mốc 14 ngày và 28 ngày (đã tính độ trễ 3 ngày của GSC).</p>'}
 					<div class="seo-web-ap-impact-actions">
 						<button type="button" class="button button-secondary seo-web-ap-check-impact-btn" data-task-id="${escapeHtml(task.id)}">Kiểm tra hiệu quả ngay</button>
@@ -1874,12 +2001,20 @@
 					const targetsHtml = renderTargetsSection(structured.targets, task.rule_type);
 					const liveChecksHtml = renderLiveChecksSection(structured.liveChecks);
 					const impactHtml = renderImpactTrackingSection(task);
+					const formatStepHtml = (stepText) => {
+						const raw = String(stepText || '');
+						const m = raw.match(/^(Bước\s+\d+(?:\s*\([^)]+\))?\s*:)\s*(.*)$/i);
+						if (m) {
+							return `<strong>${escapeHtml(m[1])}</strong> ${escapeHtml(m[2])}`;
+						}
+						return escapeHtml(raw);
+					};
 					const stepsHtml = structured.urlGuides.length
 						? renderUrlGuidesSection(structured.urlGuides)
 						: (structured.steps.length
 							? `<div class="seo-web-ap-section">
 									<h5 class="seo-web-ap-section__title">3. Hướng dẫn thao tác từng bước</h5>
-									<ul class="seo-web-ap-checklist seo-web-ap-steps">${structured.steps.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>
+									<ul class="seo-web-ap-checklist seo-web-ap-steps">${structured.steps.map((item) => `<li>${formatStepHtml(item)}</li>`).join('')}</ul>
 							   </div>`
 							: '');
 

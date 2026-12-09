@@ -818,12 +818,30 @@ class SEO_Web_Blog_Autoblog
 		);
 
 		$compliance = $this->audit_strict_skill_compliance($normalized, $clean_focus_kw, $content, $site_url, $item, $seo_meta);
+		$current_raw = $raw_text;
+		$max_repair_passes = 2;
+		$repair_attempts = 0;
 
-		if (empty($compliance['passed']) && !empty($refine_ctx['provider']) && !empty($refine_ctx['api_key'])) {
+		while (empty($compliance['passed']) && $repair_attempts < $max_repair_passes && !empty($refine_ctx['provider']) && !empty($refine_ctx['api_key'])) {
+			++$repair_attempts;
 			$word_count = $this->count_clean_article_words($content);
-			$repair_issues = $compliance['violations'];
+			$repair_issues = array();
+			if (!empty($compliance['violation_details']) && is_array($compliance['violation_details'])) {
+				foreach ($compliance['violation_details'] as $vd) {
+					$repair_issues[] = sprintf(
+						'[%s] Hiện tại: %s | Yêu cầu: %s | Fix instruction: %s',
+						(string) ($vd['criterion'] ?? 'SKILL.md'),
+						(string) ($vd['current'] ?? ''),
+						(string) ($vd['required'] ?? ''),
+						(string) ($vd['fix_instruction'] ?? ($vd['message'] ?? ''))
+					);
+				}
+			} else {
+				$repair_issues = $compliance['violations'];
+			}
+
 			$refined_raw = $this->refine_ai_article_length(
-				$raw_text,
+				$current_raw,
 				$word_count,
 				$item,
 				$refine_ctx,
@@ -833,26 +851,30 @@ class SEO_Web_Blog_Autoblog
 			if (is_wp_error($refined_raw)) {
 				return $refined_raw;
 			}
-			if ('' !== trim((string) $refined_raw)) {
-				$refined_notes = array();
-				$refined_normalized = array();
-				$refined_content = $this->build_gutenberg_content_from_raw($refined_raw, $item, $refined_notes, $refined_normalized);
-				$refined_auto_desc = $this->fit_meta_description(wp_strip_all_tags($refined_content), $clean_focus_kw);
-				$refined_meta = array(
-					'rank_math_title' => $clean_title,
-					'rank_math_description' => '' !== $custom_meta_desc ? $custom_meta_desc : $refined_auto_desc,
-					'rank_math_focus_keyword' => $clean_focus_kw,
-				);
-				$refined_compliance = $this->audit_strict_skill_compliance($refined_normalized, $clean_focus_kw, $refined_content, $site_url, $item, $refined_meta);
-
-				$content = $refined_content;
-				$audit_out = $refined_notes;
-				$normalized = $refined_normalized;
-				$final_desc = $refined_meta['rank_math_description'];
-				$seo_meta = $refined_meta;
-				$compliance = $refined_compliance;
+			if ('' === trim((string) $refined_raw)) {
+				break;
 			}
+
+			$current_raw = $refined_raw;
+			$refined_notes = array();
+			$refined_normalized = array();
+			$refined_content = $this->build_gutenberg_content_from_raw($refined_raw, $item, $refined_notes, $refined_normalized);
+			$refined_auto_desc = $this->fit_meta_description(wp_strip_all_tags($refined_content), $clean_focus_kw);
+			$refined_meta = array(
+				'rank_math_title' => $clean_title,
+				'rank_math_description' => '' !== $custom_meta_desc ? $custom_meta_desc : $refined_auto_desc,
+				'rank_math_focus_keyword' => $clean_focus_kw,
+			);
+			$refined_compliance = $this->audit_strict_skill_compliance($refined_normalized, $clean_focus_kw, $refined_content, $site_url, $item, $refined_meta);
+
+			$content = $refined_content;
+			$audit_out = $refined_notes;
+			$normalized = $refined_normalized;
+			$final_desc = $refined_meta['rank_math_description'];
+			$seo_meta = $refined_meta;
+			$compliance = $refined_compliance;
 		}
+		$compliance['repair_attempts'] = $repair_attempts;
 
 		if (!empty($compliance['warnings']) && is_array($compliance['warnings'])) {
 			$audit_out = array_values(array_unique(array_merge($audit_out, $compliance['warnings'])));
@@ -946,7 +968,7 @@ class SEO_Web_Blog_Autoblog
 			$bt_instruction
 		);
 		$usr = sprintf(
-			"Focus Keyword: \"%s\" (minimum %d to %d natural occurrences for ~1,100 words: 1 in Overview sentence 1, 1-2 in H2 headings/body paragraphs, 1-2 in FAQ answers).\nTarget Safe Word Count: 1,050 - 1,250 visible words (add real traveler examples in body paragraphs and FAQ answers if short).\nVerified Internal Links (recommended if natural in body paragraphs): %s\nFix ALL listed SKILL.md violations below without breaking any passing rules. For any H2 ai_summary listed below, keep it to 2-3 concise complete sentences (around 40-65 words) answering the H2 heading directly:\n- %s\n\nCurrent Draft JSON:\n%s",
+			"Focus Keyword: \"%s\" (minimum %d to %d natural occurrences for ~1,100 words: 1 in Overview sentence 1, 1-2 in H2 headings/body paragraphs, 1-2 in FAQ answers).\nTarget Safe Word Count: 1,050 - 1,250 visible words (add real traveler examples in body paragraphs and FAQ answers if short).\nVerified Internal Links (recommended if natural in body paragraphs): %s\nSTRICT SURGICAL REPAIR: Edit ONLY the specific items listed below following each Fix instruction. Preserve all already-passing sections, headings, tables, links, and JSON structure intact:\n- %s\n\nCurrent Draft JSON:\n%s",
 			$focus_kw,
 			$kw_range['min'],
 			$kw_range['max'],
@@ -2318,16 +2340,24 @@ class SEO_Web_Blog_Autoblog
 	public function audit_strict_skill_compliance(array $normalized, $focus_kw, $gutenberg_content = '', $site_url = '', array $item = array(), array $seo_meta = array())
 	{
 		$violations = array();
+		$violation_details = array();
 		$warnings = array();
 		$total_checks = 0;
 		$passed_checks = 0;
 
-		$record_check = function ($ok, $violation_msg = '') use (&$total_checks, &$passed_checks, &$violations) {
+		$record_check = function ($ok, $violation_msg = '', $criterion = '', $current = '', $required = '', $fix_instruction = '') use (&$total_checks, &$passed_checks, &$violations, &$violation_details) {
 			++$total_checks;
 			if ($ok) {
 				++$passed_checks;
 			} elseif ('' !== $violation_msg) {
 				$violations[] = $violation_msg;
+				$violation_details[] = array(
+					'criterion' => '' !== $criterion ? $criterion : 'SKILL.md',
+					'current' => (string) $current,
+					'required' => (string) $required,
+					'fix_instruction' => '' !== $fix_instruction ? $fix_instruction : $violation_msg,
+					'message' => $violation_msg,
+				);
 			}
 		};
 
@@ -2336,15 +2366,36 @@ class SEO_Web_Blog_Autoblog
 		$overview_plain = wp_strip_all_tags($overview_raw);
 		$overview_sents = $this->split_sentences_preserving_html($overview_raw);
 		$overview_ok = count($overview_sents) >= 1 && count($overview_sents) <= 3;
-		$record_check($overview_ok, sprintf('Mục 5.1: Overview có %d câu (bắt buộc 1-3 câu đi thẳng vào vấn đề).', count($overview_sents)));
+		$record_check(
+			$overview_ok,
+			sprintf('Mục 5.1: Overview có %d câu (bắt buộc 1-3 câu đi thẳng vào vấn đề).', count($overview_sents)),
+			'Mục 5.1: Overview',
+			sprintf('%d câu', count($overview_sents)),
+			'1-3 câu',
+			'Rút gọn hoặc viết lại Overview còn đúng 2-3 câu ngắn gọn, đi thẳng vào vấn đề.'
+		);
 
 		$overview_kw_ok = ('' === $focus_kw || false !== stripos($overview_plain, $focus_kw));
-		$record_check($overview_kw_ok, 'Mục 5.1 & 5.7b: Overview chưa chứa Focus Keyword.');
+		$record_check(
+			$overview_kw_ok,
+			'Mục 5.1 & 5.7b: Overview chưa chứa Focus Keyword.',
+			'Mục 5.1 & 5.7b: Focus Keyword trong Overview',
+			'Thiếu Focus Keyword',
+			sprintf('Chứa "%s"', $focus_kw),
+			sprintf('Chèn chính xác cụm Focus Keyword "%s" vào câu đầu tiên của Overview.', $focus_kw)
+		);
 
 		// 2. No em-dash (—) or en-dash (–) anywhere (SKILL.md 3 & 5.4).
 		$dash_target = $gutenberg_content . ' ' . implode(' ', array_map('strval', $seo_meta));
 		$no_dashes = (false === strpos($dash_target, '—') && false === strpos($dash_target, '–'));
-		$record_check($no_dashes, 'Mục 3 & 5.4: Phát hiện ký tự cấm "—" hoặc "–" (bắt buộc chỉ dùng dấu "-").');
+		$record_check(
+			$no_dashes,
+			'Mục 3 & 5.4: Phát hiện ký tự cấm "—" hoặc "–" (bắt buộc chỉ dùng dấu "-").',
+			'Mục 3 & 5.4: Dấu gạch ngang',
+			'Có ký tự — hoặc –',
+			'Chỉ dùng ASCII "-"',
+			'Thay toàn bộ dấu "—" và "–" trong văn bản bằng dấu gạch ngang chuẩn "-".'
+		);
 
 		// 3. No banned AI clichés or anti-eco advice (SKILL.md 3).
 		$banned_phrases = array(
@@ -2380,25 +2431,53 @@ class SEO_Web_Blog_Autoblog
 				$found_banned[] = $bp;
 			}
 		}
-		$record_check(empty($found_banned), 'Mục 3: Phát hiện cụm từ cấm / trái quy tắc sinh thái: "' . implode('", "', $found_banned) . '".');
+		$record_check(
+			empty($found_banned),
+			'Mục 3: Phát hiện cụm từ cấm / trái quy tắc sinh thái: "' . implode('", "', $found_banned) . '".',
+			'Mục 3: Cụm từ cấm & Sinh thái',
+			implode(', ', $found_banned),
+			'0 cụm từ cấm',
+			'Xóa hoặc viết lại tự nhiên các cụm từ bị cấm: ' . implode(', ', $found_banned) . '.'
+		);
 
 		// 4. Gutenberg structure: TOC, Quick Facts (5 items), >= 3 main H2s, FAQ (5 items + titleWrapper:p), Conclusion (SKILL.md 5.6 & 5.8).
 		$has_toc = (false !== strpos($gutenberg_content, '[vm_table_of_content]'));
-		$record_check($has_toc, 'Mục 5.8: Thiếu shortcode [vm_table_of_content].');
+		$record_check($has_toc, 'Mục 5.8: Thiếu shortcode [vm_table_of_content].', 'Mục 5.8: TOC Shortcode', 'Thiếu', 'Có [vm_table_of_content]', 'Giữ nguyên cấu trúc JSON chuẩn để hệ thống render [vm_table_of_content].');
 
 		$qf_count = count($normalized['quick_facts'] ?? array());
 		$has_qf = (5 === $qf_count && false !== stripos($gutenberg_content, 'Quick Facts'));
-		$record_check($has_qf, sprintf('Mục 5.6 & 5.8: Quick Facts hiện có %d mục (bắt buộc đúng 5 mục).', $qf_count));
+		$record_check(
+			$has_qf,
+			sprintf('Mục 5.6 & 5.8: Quick Facts hiện có %d mục (bắt buộc đúng 5 mục).', $qf_count),
+			'Mục 5.6: Quick Facts',
+			sprintf('%d mục', $qf_count),
+			'Đúng 5 mục',
+			'Điều chỉnh mảng quick_facts có đúng 5 mục ngắn gọn.'
+		);
 
 		$sections = $normalized['sections'] ?? array();
-		$record_check(count($sections) >= 3, sprintf('Mục 5.7 & 5.8: Hiện có %d H2 chính (tối thiểu 3 H2 chính).', count($sections)));
+		$record_check(
+			count($sections) >= 3,
+			sprintf('Mục 5.7 & 5.8: Hiện có %d H2 chính (tối thiểu 3 H2 chính).', count($sections)),
+			'Mục 5.7 & 5.8: Số lượng H2 chính',
+			sprintf('%d H2', count($sections)),
+			'Tối thiểu 3 H2',
+			'Bổ sung thêm mục H2 chính trong mảng sections để đạt tối thiểu 3-5 H2.'
+		);
 
 		$faqs = $normalized['faqs'] ?? array();
 		$has_faq_block = (5 === count($faqs) && false !== strpos($gutenberg_content, 'wp:rank-math/faq-block') && false !== strpos($gutenberg_content, '"titleWrapper":"p"'));
-		$record_check($has_faq_block, sprintf('Mục 5.8: Rank Math FAQ Block hiện có %d câu hỏi hoặc thiếu "titleWrapper":"p" (bắt buộc đúng 5 FAQs).', count($faqs)));
+		$record_check(
+			$has_faq_block,
+			sprintf('Mục 5.8: Rank Math FAQ Block hiện có %d câu hỏi hoặc thiếu "titleWrapper":"p" (bắt buộc đúng 5 FAQs).', count($faqs)),
+			'Mục 5.8: FAQ Block',
+			sprintf('%d FAQs', count($faqs)),
+			'Đúng 5 FAQs',
+			'Đảm bảo mảng faqs có đúng 5 cặp {question, answer} thực tế.'
+		);
 
 		$has_conclusion = ('' !== trim(wp_strip_all_tags((string) ($normalized['conclusion'] ?? ''))) && false !== stripos($gutenberg_content, 'Conclusion'));
-		$record_check($has_conclusion, 'Mục 5.8: Thiếu mục H2 Conclusion hợp lệ.');
+		$record_check($has_conclusion, 'Mục 5.8: Thiếu mục H2 Conclusion hợp lệ.', 'Mục 5.8: Conclusion', 'Thiếu', 'Có Conclusion', 'Viết đoạn conclusion hoàn chỉnh (2-4 câu) ở cuối JSON.');
 
 		// 5. GEO AI summary under every main H2: 2-3 complete sentences (target 40-65w, allowed 35-75w; fail only if missing, <25w / <2 sentences, or >85w / >=4 sentences), no outbound links (SKILL.md 5.2 & 5.7b).
 		$geo_errors = array();
@@ -2420,7 +2499,14 @@ class SEO_Web_Blog_Autoblog
 				$geo_errors[] = sprintf('%s đặt link Wikipedia trong đoạn GEO (cấm)', $sec_label);
 			}
 		}
-		$record_check(empty($geo_errors), 'Mục 5.2 (GEO): ' . implode('; ', $geo_errors) . '.');
+		$record_check(
+			empty($geo_errors),
+			'Mục 5.2 (GEO): ' . implode('; ', $geo_errors) . '.',
+			'Mục 5.2: GEO Summary dưới mỗi H2',
+			implode('; ', $geo_errors),
+			'2-3 câu hoàn chỉnh, 35-75 từ, không có link Wikipedia',
+			'Điều chỉnh các đoạn ai_summary bị báo lỗi về đúng 2-3 câu ngắn gọn (40-65 từ), không chứa link Wikipedia.'
+		);
 
 		// 6. Table + USD pricing (SKILL.md 5.3).
 		$table_count = 0;
@@ -2434,15 +2520,23 @@ class SEO_Web_Blog_Autoblog
 			}
 		}
 		$has_table = ($table_count >= 1 && false !== strpos($gutenberg_content, 'wp:table'));
-		$record_check($has_table, 'Mục 5.3: Thiếu bảng biểu <!-- wp:table -->.');
-		$record_check(!$table_in_first_non_pricing, 'Mục 5.3: Bảng wp:table không được đặt ở Section 1 (trừ blog Ticket Price).');
+		$record_check($has_table, 'Mục 5.3: Thiếu bảng biểu <!-- wp:table -->.', 'Mục 5.3: Bảng biểu', '0 bảng', 'Tối thiểu 1 bảng', 'Thêm 1 object table vào mục H2 Logistics/Pricing/Comparison.');
+		$record_check(!$table_in_first_non_pricing, 'Mục 5.3: Bảng wp:table không được đặt ở Section 1 (trừ blog Ticket Price).', 'Mục 5.3: Vị trí bảng', 'Đang ở Section 1', 'Đặt ở H2 Logistics/Pricing/Comparison', 'Chuyển object table từ Section 1 sang H2 Logistics/Pricing/Comparison.');
 
 		$has_usd = (1 === preg_match('/\$[0-9]+|\bUSD\b/i', wp_strip_all_tags($gutenberg_content)));
-		$record_check($has_usd, 'Mục 5.3: Thiếu giá/chi phí tham khảo bằng đơn vị USD.');
+		$record_check($has_usd, 'Mục 5.3: Thiếu giá/chi phí tham khảo bằng đơn vị USD.', 'Mục 5.3: Đơn vị USD', 'Thiếu USD', 'Có cột/giá USD (vd $25 - $45 USD)', 'Thêm giá tham khảo bằng USD (ví dụ $25 - $45 USD) vào bảng so sánh.');
 
 		// 7. Minimum 1,000 clean visible words (SKILL.md 5.7).
 		$word_count = '' !== $gutenberg_content ? $this->count_clean_article_words($gutenberg_content) : 0;
-		$record_check($word_count >= 1000, sprintf('Mục 5.7: Tổng độ dài hiện đạt %d từ thực tế (bắt buộc tối thiểu 1.000 từ).', $word_count));
+		$words_needed = max(0, 1050 - $word_count);
+		$record_check(
+			$word_count >= 1000,
+			sprintf('Mục 5.7: Tổng độ dài hiện đạt %d từ thực tế (bắt buộc tối thiểu 1.000 từ).', $word_count),
+			'Mục 5.7: Tổng độ dài bài',
+			sprintf('%d từ', $word_count),
+			'Tối thiểu 1.000 từ (mục tiêu 1.050 - 1.250 từ)',
+			sprintf('Bổ sung thêm khoảng %d từ bằng ví dụ thực tế cho khách du lịch ở các đoạn thân bài H2 và câu trả lời FAQ.', $words_needed)
+		);
 
 		// 8. Focus Keyword density 0.8% - 1.8% (SKILL.md 5.7b).
 		if ('' !== $focus_kw && $word_count > 0) {
@@ -2450,7 +2544,22 @@ class SEO_Web_Blog_Autoblog
 			$kw_words = max(1, str_word_count($focus_kw));
 			$density = (($kw_hits * $kw_words) / $word_count) * 100;
 			$density_ok = ($density >= 0.8 && $density <= 1.8);
-			$record_check($density_ok, sprintf('Mục 5.7b: Mật độ Focus Keyword hiện %.2f%% (%d lần, bắt buộc 0.8%% - 1.8%%).', $density, $kw_hits));
+			$kw_target_range = $this->calculate_focus_keyword_target_range($focus_kw, $word_count);
+			if ($density > 1.8) {
+				$excess = max(1, (int) ceil($kw_hits - (($word_count * 0.016) / $kw_words)));
+				$kw_fix = sprintf('Bớt %d lần xuất hiện Focus Keyword "%s" ở phần thân bài sao cho tự nhiên (thay bằng đại từ hoặc cụm đồng nghĩa), giữ nguyên câu đầu Overview.', $excess, $focus_kw);
+			} else {
+				$needed = max(1, (int) ceil((($word_count * 0.009) / $kw_words) - $kw_hits));
+				$kw_fix = sprintf('Thêm %d lần Focus Keyword "%s" vào vị trí tự nhiên trong thân bài H2 hoặc câu trả lời FAQ.', $needed, $focus_kw);
+			}
+			$record_check(
+				$density_ok,
+				sprintf('Mục 5.7b: Mật độ Focus Keyword hiện %.2f%% (%d lần, bắt buộc 0.8%% - 1.8%%).', $density, $kw_hits),
+				'Mục 5.7b: Mật độ Focus Keyword',
+				sprintf('%.2f%% (%d lần)', $density, $kw_hits),
+				sprintf('0.8%% - 1.8%% (%d - %d lần)', $kw_target_range['min'], $kw_target_range['max']),
+				$kw_fix
+			);
 		}
 
 		// 9. Links: 1-2 dofollow Wikipedia outbound links + internal links when verified URLs exist (SKILL.md 5.7b).
@@ -2469,7 +2578,14 @@ class SEO_Web_Blog_Autoblog
 				}
 			}
 		}
-		$record_check($wiki_dofollow >= 1, 'Mục 5.7b: Thiếu 1-2 outbound link dofollow tới Wikipedia (en.wikipedia.org) trong thân bài.');
+		$record_check(
+			$wiki_dofollow >= 1,
+			'Mục 5.7b: Thiếu 1-2 outbound link dofollow tới Wikipedia (en.wikipedia.org) trong thân bài.',
+			'Mục 5.7b: Outbound Link Wikipedia',
+			sprintf('%d link', $wiki_dofollow),
+			'1-2 link dofollow tới Wikipedia',
+			'Chèn 1-2 thẻ <a href="https://en.wikipedia.org/wiki/..."> tự nhiên trong đoạn thân bài (không đặt trong ai_summary).'
+		);
 		if (!empty($item['verified_internal_links']) && '' !== $site_host && 0 === $internal_cnt) {
 			$warnings[] = 'Gợi ý Mục 5.7b: Đã có danh sách URL nội bộ hợp lệ nhưng bài chưa chèn Internal Link về domain đích (khuyến khích bổ sung tự nhiên, không chặn xuất bản).';
 		}
@@ -2527,6 +2643,7 @@ class SEO_Web_Blog_Autoblog
 			'passed_checks' => $passed_checks,
 			'total_checks' => $total_checks,
 			'violations' => $violations,
+			'violation_details' => $violation_details,
 			'warnings' => $warnings,
 		);
 	}

@@ -183,28 +183,62 @@ class SEO_Web_C01_Low_CTR_Analyzer implements SEO_Web_Analyzer_Interface {
 			$avg_pos
 		);
 
-		$steps = array(
-			$tech_blockers > 0
-				? sprintf(
-					__( 'Bước 1 (Kỹ thuật): Phát hiện %d URL có cảnh báo kỹ thuật (noindex hoặc lỗi HTTP) — khắc phục trạng thái index/canonical trước khi sửa Title/Meta.', 'seo-web' ),
-					$tech_blockers
-				)
-				: sprintf(
-					__( 'Bước 1 (Kỹ thuật & Snippet): Đối chiếu thẻ <title> (%d–%d ký tự) và Meta Description (%d–%d ký tự) thực tế trên %s.', 'seo-web' ),
-					intval( $thresholds['title_min_len'] ),
-					intval( $thresholds['title_max_len'] ),
-					intval( $thresholds['meta_min_len'] ),
-					intval( $thresholds['meta_max_len'] ),
+		$has_optimize  = false;
+		$has_rank_only = false;
+		foreach ( $targets as $tg ) {
+			if ( 'optimize' === ( $tg['verdict'] ?? '' ) ) {
+				$has_optimize = true;
+			} elseif ( 'improve_ranking_intent' === ( $tg['verdict'] ?? '' ) ) {
+				$has_rank_only = true;
+			}
+		}
+
+		if ( $tech_blockers > 0 && ! $has_optimize ) {
+			$steps = array(
+				sprintf(
+					__( 'Bước 1 (Kiểm tra kỹ thuật trong WP Admin): Mở WP Admin -> Posts/Pages -> Chỉnh sửa %s, kiểm tra thẻ meta robots (gỡ noindex nếu có), canonical và trạng thái HTTP 200.', 'seo-web' ),
 					$sample_target
 				),
-			sprintf(
-				__( 'Bước 2 (Focus Keyword & Search Intent): Đảm bảo Title chứa tự nhiên Focus Keyword ("%s") và phản ánh đúng Search Intent (%s) của trang thay vì chạy theo từ khóa biến thể/nhiễu.', 'seo-web' ),
-				$first_target['keyword'],
-				$first_target['intent']
-			),
-			__( 'Bước 3 (Meta Description theo đúng nội dung trang): Viết Meta Description súc tích đúng trọng tâm nội dung thực tế của trang; chỉ bổ sung thông tin cụ thể (như giá, lịch trình hoặc lời kêu gọi phù hợp) khi trang thực sự có dữ liệu đó.', 'seo-web' ),
-			__( 'Bước 4 (Xác minh): Lưu bài viết, xóa cache và dùng URL Inspection / Request Indexing trên Google Search Console, theo dõi CTR nhóm primary sau 14 ngày.', 'seo-web' ),
-		);
+				__( 'Bước 2 (Đối chiếu lại sau khi mở index): Chỉ đánh giá lại Title/Meta khi trang đã được Google index bình thường, không vội sửa snippet khi nguyên nhân gốc là lỗi kỹ thuật.', 'seo-web' ),
+				__( 'Bước 3 (Xóa cache & GSC URL Inspection): Sau khi khắc phục lỗi kỹ thuật, xóa cache website và vào Google Search Console -> URL Inspection -> Test Live URL -> Request Indexing.', 'seo-web' ),
+			);
+		} elseif ( $has_rank_only && ! $has_optimize ) {
+			$steps = array(
+				sprintf(
+					__( 'Bước 1 (Kiểm tra nội dung & Intent): Mở WP Admin -> Posts/Pages -> Chỉnh sửa %s; giữ nguyên Title/Meta nếu đã chứa Focus Keyword ("%s") và đạt chuẩn độ dài.', 'seo-web' ),
+					$sample_target,
+					$first_target['keyword']
+				),
+				sprintf(
+					__( 'Bước 2 (Bổ sung Internal Link cùng chủ đề): Chọn 2-3 bài viết liên quan trong cùng chuyên mục/cluster và chèn Internal Link trỏ về %s với Anchor Text chứa tự nhiên từ khóa mục tiêu.', 'seo-web' ),
+					$sample_target
+				),
+				__( 'Bước 3 (Xóa cache & GSC): Nếu có cập nhật nội dung hoặc internal link thực tế, lưu bài, xóa cache và gửi Request Indexing trong Google Search Console; theo dõi lại vị trí & CTR sau 14 ngày.', 'seo-web' ),
+			);
+		} else {
+			$steps = array(
+				$tech_blockers > 0
+					? sprintf(
+						__( 'Bước 1 (Kỹ thuật): Phát hiện %d URL có cảnh báo kỹ thuật (noindex hoặc lỗi HTTP) — vào WP Admin -> Posts/Pages xử lý index/canonical trước khi sửa Title/Meta.', 'seo-web' ),
+						$tech_blockers
+					)
+					: sprintf(
+						__( 'Bước 1 (Đối chiếu trong WP Admin): Mở WP Admin -> Posts/Pages -> Chỉnh sửa %s, kiểm tra thẻ <title> (%d-%d ký tự) và Meta Description (%d-%d ký tự) thực tế ở bảng trên.', 'seo-web' ),
+						$sample_target,
+						intval( $thresholds['title_min_len'] ),
+						intval( $thresholds['title_max_len'] ),
+						intval( $thresholds['meta_min_len'] ),
+						intval( $thresholds['meta_max_len'] )
+					),
+				sprintf(
+					__( 'Bước 2 (Title theo Focus Keyword & Search Intent): Đưa Focus Keyword ("%s") vào tự nhiên ở phần đầu Title và phản ánh đúng Search Intent (%s) của trang thay vì chạy theo query biến thể/nhiễu.', 'seo-web' ),
+					$first_target['keyword'],
+					$first_target['intent']
+				),
+				__( 'Bước 3 (Meta Description & Internal Link): Viết Meta Description súc tích đúng trọng tâm nội dung thực tế của trang (chỉ thêm giá, năm hoặc CTA khi trang có dữ liệu đó), đồng thời kiểm tra bổ sung Internal Link từ bài cùng chủ đề.', 'seo-web' ),
+				__( 'Bước 4 (Cập nhật, Xóa cache & GSC): Chỉ khi có chỉnh sửa thực tế, lưu bài viết -> xóa cache -> mở Google Search Console -> URL Inspection -> Request Indexing và theo dõi CTR nhóm primary sau 14 ngày.', 'seo-web' ),
+			);
+		}
 
 		$priority = ( $total_imp >= 500 || $avg_pos <= 4.0 ) ? 'high' : 'medium';
 		$score    = ( 'high' === $priority ) ? 95 : 78;

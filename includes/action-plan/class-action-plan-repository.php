@@ -272,13 +272,43 @@ class SEO_Web_Action_Plan_Repository {
 		$new_impact      = $existing_impact;
 		$history_note    = $clean_note;
 
-		if ( 'completed' === $new_status && 'completed' !== $row['status'] ) {
+		$live_checks = ( is_array( $checklist_arr ) && ! empty( $checklist_arr['live_checks'] ) && is_array( $checklist_arr['live_checks'] ) )
+			? $checklist_arr['live_checks']
+			: array();
+
+		if ( 'in_progress' === $new_status && 'in_progress' !== $row['status'] && 'completed' !== $row['status'] ) {
+			$curr_metrics  = json_decode( (string) ( $row['current_metrics'] ?? '{}' ), true );
+			$curr_metrics  = is_array( $curr_metrics ) ? $curr_metrics : array();
+			$checklist_arr = json_decode( (string) ( $row['checklist'] ?? '[]' ), true );
+			$targets       = ( is_array( $checklist_arr ) && ! empty( $checklist_arr['targets'] ) && is_array( $checklist_arr['targets'] ) )
+				? $checklist_arr['targets']
+				: array();
+			$live_checks   = ( is_array( $checklist_arr ) && ! empty( $checklist_arr['live_checks'] ) && is_array( $checklist_arr['live_checks'] ) )
+				? $checklist_arr['live_checks']
+				: array();
+
+			$base_impact = is_array( $existing_impact ) ? $existing_impact : array();
+			if ( empty( $base_impact['pre_fix_snapshot'] ) ) {
+				$base_impact['pre_fix_snapshot'] = array(
+					'captured_at'   => $now,
+					'baseline'      => $this->build_impact_baseline( $curr_metrics, $targets ),
+					'url_snapshots' => $this->build_url_baseline_snapshots( $targets, $live_checks, $now ),
+				);
+			}
+			$new_impact = $base_impact;
+			if ( '' === $history_note ) {
+				$history_note = __( 'Đã chụp snapshot dữ liệu trước khi fix để đối chiếu sau tối ưu.', 'seo-web' );
+			}
+		} elseif ( 'completed' === $new_status && 'completed' !== $row['status'] ) {
 			$now_ts          = time();
 			$curr_metrics    = json_decode( (string) ( $row['current_metrics'] ?? '{}' ), true );
 			$curr_metrics    = is_array( $curr_metrics ) ? $curr_metrics : array();
 			$checklist_arr   = json_decode( (string) ( $row['checklist'] ?? '[]' ), true );
 			$targets         = ( is_array( $checklist_arr ) && ! empty( $checklist_arr['targets'] ) && is_array( $checklist_arr['targets'] ) )
 				? $checklist_arr['targets']
+				: array();
+			$live_checks     = ( is_array( $checklist_arr ) && ! empty( $checklist_arr['live_checks'] ) && is_array( $checklist_arr['live_checks'] ) )
+				? $checklist_arr['live_checks']
 				: array();
 			$prev_round      = ( $existing_impact && ! empty( $existing_impact['round'] ) ) ? intval( $existing_impact['round'] ) : 0;
 			$last_round_data = ( $existing_impact && ! empty( $existing_impact['last_round'] ) ) ? $existing_impact['last_round'] : null;
@@ -294,13 +324,24 @@ class SEO_Web_Action_Plan_Repository {
 				}
 			}
 
+			$pre_fix       = ( is_array( $existing_impact ) && ! empty( $existing_impact['pre_fix_snapshot'] ) && is_array( $existing_impact['pre_fix_snapshot'] ) )
+				? $existing_impact['pre_fix_snapshot']
+				: null;
+			$baseline_data = ( $pre_fix && ! empty( $pre_fix['baseline'] ) )
+				? $pre_fix['baseline']
+				: $this->build_impact_baseline( $curr_metrics, $targets );
+			$url_snapshots = ( $pre_fix && ! empty( $pre_fix['url_snapshots'] ) )
+				? $pre_fix['url_snapshots']
+				: $this->build_url_baseline_snapshots( $targets, $live_checks, $now );
+
 			$new_impact = array(
 				'round'           => $prev_round + 1,
 				'tracking_active' => true,
 				'completed_at'    => $now,
 				'completed_ts'    => $now_ts,
 				'completed_date'  => gmdate( 'Y-m-d', $now_ts ),
-				'baseline'        => $this->build_impact_baseline( $curr_metrics, $targets ),
+				'baseline'        => $baseline_data,
+				'url_snapshots'   => $url_snapshots,
 				'targets'         => array_slice( $targets, 0, 10 ),
 				'checkpoints'     => array(
 					'14d' => array(
@@ -566,6 +607,56 @@ class SEO_Web_Action_Plan_Repository {
 			'sessions'        => $sessions,
 			'engagement_rate' => round( $engagement_rate, 1 ),
 		);
+	}
+
+	/**
+	 * Capture per-URL Baseline Snapshot (Focus Keyword, GSC query groups, Title/Meta & technical state).
+	 *
+	 * @param array  $targets     Checklist target items.
+	 * @param array  $live_checks Checklist live_checks keyed by URL.
+	 * @param string $captured_at Timestamp string.
+	 * @return array[]
+	 */
+	private function build_url_baseline_snapshots( array $targets, array $live_checks, $captured_at = '' ) {
+		$snapshots = array();
+		foreach ( array_slice( $targets, 0, 10 ) as $t ) {
+			if ( ! is_array( $t ) ) {
+				continue;
+			}
+			$url = trim( (string) ( $t['url'] ?? ( $t['path'] ?? '' ) ) );
+			if ( '' === $url ) {
+				continue;
+			}
+			$chk = isset( $live_checks[ $url ] ) && is_array( $live_checks[ $url ] ) ? $live_checks[ $url ] : array();
+			$snapshots[] = array(
+				'url'           => $url,
+				'captured_at'   => '' !== $captured_at ? $captured_at : current_time( 'mysql' ),
+				'action_type'   => sanitize_key( (string) ( $t['verdict'] ?? 'optimize' ) ),
+				'focus_keyword' => sanitize_text_field( (string) ( $t['keyword'] ?? '' ) ),
+				'intent'        => sanitize_text_field( (string) ( $t['intent'] ?? '' ) ),
+				'primary_group' => array(
+					'impressions' => intval( $t['impressions'] ?? 0 ),
+					'clicks'      => intval( $t['clicks'] ?? 0 ),
+					'ctr'         => round( floatval( $t['ctr'] ?? 0.0 ), 2 ),
+					'position'    => round( floatval( $t['position'] ?? 0.0 ), 1 ),
+				),
+				'variant_group' => array(
+					'impressions' => intval( $t['variant_imp'] ?? 0 ),
+					'ctr'         => round( floatval( $t['variant_ctr'] ?? 0.0 ), 2 ),
+				),
+				'technical_snapshot' => array(
+					'fetched'          => ! empty( $chk['fetched'] ),
+					'http_code'        => intval( $chk['http_code'] ?? 0 ),
+					'noindex'          => ! empty( $chk['noindex'] ),
+					'title'            => sanitize_text_field( (string) ( $chk['title'] ?? '' ) ),
+					'title_len'        => intval( $chk['title_len'] ?? 0 ),
+					'meta_description' => sanitize_text_field( (string) ( $chk['meta_description'] ?? '' ) ),
+					'meta_len'         => intval( $chk['meta_len'] ?? 0 ),
+					'canonical'        => esc_url_raw( (string) ( $chk['canonical'] ?? '' ) ),
+				),
+			);
+		}
+		return $snapshots;
 	}
 
 	/**

@@ -283,7 +283,29 @@ class SEO_Web_Impact_Tracker {
 			);
 		}
 
-		$verdict_data = $this->evaluate_issue_criteria( (string) $task['rule_type'], $before_metrics, $after_metrics );
+		$elapsed_days = max( 0, (int) floor( ( time() - strtotime( (string) ( $impact['completed_date'] ?? gmdate( 'Y-m-d' ) ) ) ) / DAY_IN_SECONDS ) );
+		$live_comparison = ( $force_refresh && 'manual' === $window_key || ( $force_refresh && in_array( $window_key, array( '14d', '28d' ), true ) ) )
+			? $this->compare_live_snapshots( $impact['url_snapshots'] ?? array(), $targets )
+			: array();
+
+		$action_type = 'optimize';
+		if ( ! empty( $impact['url_snapshots'][0]['action_type'] ) ) {
+			$action_type = sanitize_key( (string) $impact['url_snapshots'][0]['action_type'] );
+		} elseif ( ! empty( $targets[0]['verdict'] ) ) {
+			$action_type = sanitize_key( (string) $targets[0]['verdict'] );
+		}
+
+		$verdict_data = $this->evaluate_issue_criteria(
+			(string) $task['rule_type'],
+			$before_metrics,
+			$after_metrics,
+			array(
+				'window_key'      => $window_key,
+				'elapsed_days'    => $elapsed_days,
+				'action_type'     => $action_type,
+				'live_comparison' => $live_comparison,
+			)
+		);
 
 		$deltas = array(
 			'clicks_diff'      => (int) $after_metrics['clicks'] - (int) $before_metrics['clicks'],
@@ -300,24 +322,26 @@ class SEO_Web_Impact_Tracker {
 		);
 
 		return array(
-			'status'        => 'completed',
-			'window'        => $window_key,
-			'window_label'  => $window_label,
-			'evaluated_at'  => current_time( 'mysql' ),
-			'before_period' => array(
+			'status'          => 'completed',
+			'window'          => $window_key,
+			'window_label'    => $window_label,
+			'evaluated_at'    => current_time( 'mysql' ),
+			'before_period'   => array(
 				'start' => $before_start,
 				'end'   => $before_end,
 			),
-			'after_period'  => array(
+			'after_period'    => array(
 				'start' => $after_start,
 				'end'   => $after_end,
 			),
-			'before'        => $before_metrics,
-			'after'         => $after_metrics,
-			'deltas'        => $deltas,
-			'verdict'       => $verdict_data['verdict'],
-			'verdict_label' => $verdict_data['verdict_label'],
-			'summary'       => $verdict_data['summary'],
+			'before'          => $before_metrics,
+			'after'           => $after_metrics,
+			'deltas'          => $deltas,
+			'verdict'         => $verdict_data['verdict'],
+			'verdict_label'   => $verdict_data['verdict_label'],
+			'summary'         => $verdict_data['summary'],
+			'next_steps'      => $verdict_data['next_steps'],
+			'live_comparison' => $live_comparison,
 		);
 	}
 
@@ -461,62 +485,182 @@ class SEO_Web_Impact_Tracker {
 	}
 
 	/**
-	 * Evaluate success criteria per Issue rule_type.
+	 * Compare live on-page Title/Meta/Index status against stored pre-fix url_snapshots (manual check only).
+	 *
+	 * @param array $url_snapshots Stored baseline snapshots.
+	 * @param array $targets       Target URLs fallback.
+	 * @return array[]
+	 */
+	private function compare_live_snapshots( array $url_snapshots, array $targets ) {
+		if ( ! class_exists( 'SEO_Web_Live_Page_Checker' ) ) {
+			return array();
+		}
+
+		$urls       = array();
+		$kw_map     = array();
+		$snap_by_u  = array();
+		foreach ( $url_snapshots as $snap ) {
+			$u = trim( (string) ( $snap['url'] ?? '' ) );
+			if ( '' !== $u && preg_match( '#^https?://#i', $u ) ) {
+				$urls[]         = $u;
+				$kw_map[ $u ]   = (string) ( $snap['focus_keyword'] ?? '' );
+				$snap_by_u[ $u ] = $snap;
+			}
+		}
+		if ( empty( $urls ) ) {
+			foreach ( array_slice( $targets, 0, 5 ) as $t ) {
+				$u = trim( (string) ( $t['url'] ?? '' ) );
+				if ( '' !== $u && preg_match( '#^https?://#i', $u ) ) {
+					$urls[]       = $u;
+					$kw_map[ $u ] = (string) ( $t['keyword'] ?? '' );
+				}
+			}
+		}
+		if ( empty( $urls ) ) {
+			return array();
+		}
+
+		$checker     = new SEO_Web_Live_Page_Checker();
+		$live_checks = $checker->inspect_urls( $urls, $kw_map, 5, true );
+		$comparisons = array();
+
+		foreach ( $live_checks as $u => $now_chk ) {
+			$before_tech   = $snap_by_u[ $u ]['technical_snapshot'] ?? array();
+			$before_title  = (string) ( $before_tech['title'] ?? '' );
+			$after_title   = (string) ( $now_chk['title'] ?? '' );
+			$before_meta   = (string) ( $before_tech['meta_description'] ?? '' );
+			$after_meta    = (string) ( $now_chk['meta_description'] ?? '' );
+			$still_noindex = ! empty( $now_chk['noindex'] );
+
+			$comparisons[] = array(
+				'url'           => $u,
+				'title_changed' => ( '' !== $before_title && '' !== $after_title && $before_title !== $after_title ),
+				'meta_changed'  => ( '' !== $before_meta && '' !== $after_meta && $before_meta !== $after_meta ),
+				'before_title'  => $before_title,
+				'after_title'   => $after_title,
+				'still_noindex' => $still_noindex,
+				'http_code'     => intval( $now_chk['http_code'] ?? 0 ),
+				'has_tech_err'  => ( $still_noindex || intval( $now_chk['http_code'] ?? 200 ) >= 400 || empty( $now_chk['fetched'] ) ),
+			);
+		}
+
+		return $comparisons;
+	}
+
+	/**
+	 * Evaluate post-fix outcome into 4 clear classifications + tailored next_steps.
 	 *
 	 * @param string $rule_type Rule ID.
 	 * @param array  $before    Before metrics.
 	 * @param array  $after     After metrics.
-	 * @return array
+	 * @param array  $context   Optional { window_key, elapsed_days, action_type, live_comparison }.
+	 * @return array{verdict:string,verdict_label:string,summary:string,next_steps:string[]}
 	 */
-	private function evaluate_issue_criteria( $rule_type, array $before, array $after ) {
-		$is_positive = false;
-		$summary     = '';
+	private function evaluate_issue_criteria( $rule_type, array $before, array $after, array $context = array() ) {
+		$window_key   = (string) ( $context['window_key'] ?? 'manual' );
+		$elapsed_days = intval( $context['elapsed_days'] ?? 14 );
+		$action_type  = (string) ( $context['action_type'] ?? 'optimize' );
+		$live_comp    = is_array( $context['live_comparison'] ?? null ) ? $context['live_comparison'] : array();
+
+		$has_tech_blocker = false;
+		foreach ( $live_comp as $lc ) {
+			if ( ! empty( $lc['has_tech_err'] ) ) {
+				$has_tech_blocker = true;
+				break;
+			}
+		}
+
+		$is_improved = false;
+		$is_regressed = false;
+		$summary      = '';
 
 		switch ( $rule_type ) {
 			case 'c01_low_ctr':
-				$ctr_diff    = (float) $after['ctr'] - (float) $before['ctr'];
-				$ctr_rel     = (float) $before['ctr'] > 0 ? ( $ctr_diff / (float) $before['ctr'] ) * 100 : ( $ctr_diff > 0 ? 100.0 : 0.0 );
-				$pos_drop    = ( (float) $before['position'] > 0 && (float) $after['position'] > 0 )
+				$ctr_diff     = (float) $after['ctr'] - (float) $before['ctr'];
+				$ctr_rel      = (float) $before['ctr'] > 0 ? ( $ctr_diff / (float) $before['ctr'] ) * 100 : ( $ctr_diff > 0 ? 100.0 : 0.0 );
+				$pos_drop     = ( (float) $before['position'] > 0 && (float) $after['position'] > 0 )
 					? ( (float) $after['position'] - (float) $before['position'] )
 					: 0.0;
-				$is_positive = ( $ctr_diff >= 0.5 || $ctr_rel >= 15.0 ) && $pos_drop <= 2.0;
-				$summary     = $is_positive
+				$is_improved  = ( $ctr_diff >= 0.5 || $ctr_rel >= 15.0 ) && $pos_drop <= 2.0;
+				$is_regressed = ( $ctr_diff <= -0.5 || $pos_drop > 2.5 );
+				$summary      = $is_improved
 					? sprintf( __( 'CTR tăng từ %.2f%% lên %.2f%% và giữ vững thứ hạng.', 'seo-web' ), $before['ctr'], $after['ctr'] )
-					: sprintf( __( 'CTR mới đạt %.2f%% (trước đó %.2f%%), chưa đạt mức tăng kỳ vọng (+0.5%% hoặc +15%% tương đối).', 'seo-web' ), $after['ctr'], $before['ctr'] );
+					: sprintf( __( 'CTR hiện tại %.2f%% (trước fix %.2f%%), chênh lệch %+.2f%%.', 'seo-web' ), $after['ctr'], $before['ctr'], $ctr_diff );
 				break;
 
 			case 'c02_page2_push':
-				$pos_gain    = ( (float) $before['position'] > 0 && (float) $after['position'] > 0 )
+				$pos_gain     = ( (float) $before['position'] > 0 && (float) $after['position'] > 0 )
 					? ( (float) $before['position'] - (float) $after['position'] )
 					: 0.0;
-				$in_top10    = ( (float) $after['position'] > 0 && (float) $after['position'] <= 10.0 );
-				$is_positive = ( $pos_gain >= 2.0 || $in_top10 );
-				$summary     = $is_positive
+				$in_top10     = ( (float) $after['position'] > 0 && (float) $after['position'] <= 10.0 );
+				$is_improved  = ( $pos_gain >= 2.0 || $in_top10 );
+				$is_regressed = ( $pos_gain <= -2.0 );
+				$summary      = $is_improved
 					? sprintf( __( 'Vị trí trung bình cải thiện từ %.1f lên %.1f.', 'seo-web' ), $before['position'], $after['position'] )
-					: sprintf( __( 'Vị trí hiện tại %.1f (trước đó %.1f), chưa cải thiện đủ ≥ 2.0 bậc hoặc vào Top 10.', 'seo-web' ), $after['position'], $before['position'] );
+					: sprintf( __( 'Vị trí hiện tại %.1f (trước fix %.1f).', 'seo-web' ), $after['position'], $before['position'] );
 				break;
 
 			case 'c03_engagement_gap':
-				$eng_diff    = (float) $after['engagement_rate'] - (float) $before['engagement_rate'];
-				$is_positive = $eng_diff >= 5.0;
-				$summary     = $is_positive
+				$eng_diff     = (float) $after['engagement_rate'] - (float) $before['engagement_rate'];
+				$is_improved  = $eng_diff >= 5.0;
+				$is_regressed = $eng_diff <= -5.0;
+				$summary      = $is_improved
 					? sprintf( __( 'Engagement Rate (GA4) tăng từ %.1f%% lên %.1f%% (+%.1f%%).', 'seo-web' ), $before['engagement_rate'], $after['engagement_rate'], $eng_diff )
-					: sprintf( __( 'Engagement Rate hiện tại %.1f%% (trước đó %.1f%%), chưa đạt mức tăng +5%%.', 'seo-web' ), $after['engagement_rate'], $before['engagement_rate'] );
+					: sprintf( __( 'Engagement Rate hiện tại %.1f%% (trước fix %.1f%%).', 'seo-web' ), $after['engagement_rate'], $before['engagement_rate'] );
 				break;
 
 			case 'c04_traffic_drop':
 			default:
-				$is_positive = ( (int) $after['clicks'] >= (int) $before['clicks'] ) || ( (int) $after['sessions'] >= (int) $before['sessions'] );
-				$summary     = $is_positive
-					? sprintf( __( 'Đã chặn được đà giảm: Clicks %d → %d, Sessions %d → %d.', 'seo-web' ), $before['clicks'], $after['clicks'], $before['sessions'], $after['sessions'] )
-					: sprintf( __( 'Lưu lượng vẫn còn giảm (Clicks %d → %d, Sessions %d → %d).', 'seo-web' ), $before['clicks'], $after['clicks'], $before['sessions'], $after['sessions'] );
+				$is_improved  = ( (int) $after['clicks'] > (int) $before['clicks'] ) || ( (int) $after['sessions'] > (int) $before['sessions'] );
+				$is_regressed = ( (int) $after['clicks'] < (int) $before['clicks'] * 0.85 ) && ( (int) $after['sessions'] < (int) $before['sessions'] * 0.85 );
+				$summary      = $is_improved
+					? sprintf( __( 'Lưu lượng phục hồi tích cực: Clicks %d → %d, Sessions %d → %d.', 'seo-web' ), $before['clicks'], $after['clicks'], $before['sessions'], $after['sessions'] )
+					: sprintf( __( 'Lưu lượng hiện tại: Clicks %d → %d, Sessions %d → %d.', 'seo-web' ), $before['clicks'], $after['clicks'], $before['sessions'], $after['sessions'] );
 				break;
 		}
 
+		// Determine 4-tier verdict respecting GSC lag, low sample size, and keep/monitoring action types.
+		$low_sample = ( (int) $after['impressions'] < 30 && (int) $after['sessions'] < 20 );
+		$early_win  = ( 'manual' === $window_key && $elapsed_days < 14 );
+
+		if ( $has_tech_blocker || ( $is_regressed && ! $early_win ) ) {
+			$verdict       = 'needs_review';
+			$verdict_label = __( 'Cần rà soát lại', 'seo-web' );
+			$next_steps    = array(
+				$has_tech_blocker
+					? __( 'Kiểm tra ngay lỗi kỹ thuật (noindex / HTTP >= 400) trên URL mục tiêu trong WP Admin và GSC URL Inspection.', 'seo-web' )
+					: __( 'Đối chiếu lại Title/Meta và mức độ khớp Search Intent với các đối thủ Top 3 trên SERP.', 'seo-web' ),
+				__( 'Nếu cần, bấm "Mở lại & Tối ưu lần 2" để điều chỉnh hướng tiếp cận khác.', 'seo-web' ),
+			);
+		} elseif ( $is_improved ) {
+			$verdict       = 'improved';
+			$verdict_label = __( 'Cải thiện tích cực', 'seo-web' );
+			$next_steps    = array(
+				'28d' !== $window_key
+					? __( 'Giữ nguyên thay đổi hiện tại và tiếp tục theo dõi mốc đối chiếu 28 ngày.', 'seo-web' )
+					: __( 'Duy trì nội dung hiện tại, kiểm tra thêm cơ hội đi Internal Link từ các bài viết mới.', 'seo-web' ),
+			);
+		} elseif ( $early_win || $low_sample || in_array( $action_type, array( 'keep', 'needs_more_gsc_data' ), true ) ) {
+			$verdict       = 'monitoring';
+			$verdict_label = __( 'Mới cập nhật / Cần theo dõi thêm', 'seo-web' );
+			$next_steps    = array(
+				__( 'Dữ liệu GSC thường trễ 2-3 ngày hoặc lượng impressions sau fix còn thấp — chờ đủ mốc 14-28 ngày trước khi kết luận.', 'seo-web' ),
+				__( 'Kiểm tra GSC -> URL Inspection để chắc chắn Google đã index phiên bản mới sau khi xóa cache.', 'seo-web' ),
+			);
+		} else {
+			$verdict       = 'no_clear_change';
+			$verdict_label = __( 'Chưa có biến động rõ', 'seo-web' );
+			$next_steps    = array(
+				__( 'Kiểm tra lại xem Google đã cập nhật snippet mới trên SERP chưa (URL Inspection / tìm thử từ khóa chính).', 'seo-web' ),
+				__( 'Bổ sung 1-2 Internal Link cùng chủ đề hoặc đợi hết mốc 28 ngày trước khi quyết định tối ưu vòng 2.', 'seo-web' ),
+			);
+		}
+
 		return array(
-			'verdict'       => $is_positive ? 'positive' : 'underperformed',
-			'verdict_label' => $is_positive ? __( 'Hiệu quả tích cực', 'seo-web' ) : __( 'Chưa đạt kỳ vọng', 'seo-web' ),
+			'verdict'       => $verdict,
+			'verdict_label' => $verdict_label,
 			'summary'       => $summary,
+			'next_steps'    => $next_steps,
 		);
 	}
 
